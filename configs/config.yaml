@@ -1,0 +1,208 @@
+# GapMap Türkiye – central configuration.
+# Every script reads this file; change values here, not in code.
+
+project:
+  name: GapMap Türkiye
+  country_iso3: TUR
+  crs: EPSG:4326
+
+paths:
+  raw: data/raw
+  interim: data/interim
+  processed: data/processed
+  external: data/external
+  boundary: data/external/turkey_adm0.geojson   # country outline (see data/README.md)
+  provinces: data/external/turkey_adm1.geojson  # 81 province outlines (see data/README.md)
+
+grid:
+  analysis_resolution: 8    # ~0.8 km² per hex, prediction unit
+  siting_resolution: 6      # ~39 km² per hex in Turkey, 19,992 cells (candidate sites)
+  cv_block_resolution: 4    # parent cell used as a spatial block in cross-validation
+
+ookla:
+  type: fixed               # fixed | mobile
+  year: 2025
+  quarter: 4
+  # Bounding box used to pre-filter the global file before the exact grid join
+  bbox: [25.5, 35.7, 45.0, 42.2]   # [min_lon, min_lat, max_lon, max_lat]
+
+opencellid:
+  mcc: 286                  # Turkey
+  operators:                # MNC -> operator name
+    1: Turkcell
+    2: Vodafone
+    3: Türk Telekom
+  radios: [GSM, UMTS, LTE, NR]
+
+labels:
+  # ITU / UN Tech Envoy 2030 target: fixed broadband subscriptions >= 10 Mb/s
+  underserved_kbps: 10000
+  min_tests: 5              # hexes with fewer tests are treated as "unmeasured"
+  # "sparse" (user decision, Dec 2026): an unmeasured hex with <= sparse_max_people people AND fewer
+  # than sparse_max_people_k1 people together with its 6 neighbours (so hexes at the edge of a
+  # village stay). Left out of risk bands, expansion zones and KPIs; still in population totals.
+  # Measured hexes (>= min_tests) are never sparse. null disables the rule.
+  sparse_max_people: 15
+  sparse_max_people_k1: 100
+
+features:
+  site_count_radius_km: 5
+
+layers:                     # extra data layers (scripts/build_buildings.py, build_ghsl_rwi.py)
+  overture_release: "2026-11-18.0"
+  ghsl_tiles: [[4, 21], [4, 22], [4, 23], [5, 21], [5, 22], [5, 23]]   # Mollweide 1000 km tiles (row, col)
+  rwi_idw: {k: 4, max_km: 6.0, fallback_km: 30.0}                    # Meta RWI 2.4 km tiles -> hex
+
+context:
+  reference_resolution: 7   # place thresholds below are people per hex at THIS resolution
+  places:                   # distance-to-place features: name -> minimum people in a res-7 hex
+    town: 2000
+    city: 20000
+  btk_province_csv: data/reference/btk_province_2025.csv
+
+model:
+  target: fixed             # fixed | mobile – which Ookla speed to predict (log1p of download kbps)
+  min_tests_train: 5        # train only on hexes with at least this many tests
+  classifier_beta: 1.0      # slow-hex classifier threshold = best F-beta (>1 favours recall)
+  features:                 # columns of features_r{res}.parquet used by the model
+    - population
+    - log_population
+    - pop_density_km2
+    - population_k1
+    - dist_any_km
+    - dist_lte_km
+    - dist_turkcell_km
+    - dist_vodafone_km
+    - dist_turk_telekom_km
+    - sites_5km
+    - dist_town_km
+    - dist_city_km
+    - prov_fixed_bb_per100
+    - prov_fiber_share
+    - prov_mobile_bb_per100
+    # OSM (scripts/build_osm_features.py), chosen by scripts/compare_features.py, Dec 2026.
+    # buildings_k1 is NOT used: OSM building mapping varies 55x per person between provinces and
+    # 46% of unmeasured hexes have none (5.5% of training hexes) – it measures mapping, not housing.
+    - dist_major_road_km
+    - dist_minor_road_km
+    - road_km_k1
+    - share_special
+    # Measurement signals (src/gapmap/signals.py), chosen by scripts/compare_signals.py, Dec 2026:
+    # the hex's own 1–4 fixed tests (training rows: one sparse quarter, label from the other
+    # quarters) and its own speed in signals.prior_years. Forward test 2026 ROC 0.685 -> 0.760.
+    # Neighbour speeds (nb*) were tested too: +0.005 ROC on top, CI touching 0 -> not used.
+    - own_log_kbps
+    - own_tests
+    - prior_log_kbps
+    - prior_tests
+    # Neighbour speeds (signals.neighbour_rings) + sparse priors for training rows: re-tested for the
+    # REGRESSION in Dec 2026 (forward R², selection on a 2024 -> 2025 backtest): forward 2026 R²
+    # 0.268 -> 0.283 (+0.015 [0.005, 0.025]); classifier forward ROC 0.771 -> 0.776 (neutral on the backtest).
+    - nb2_log_kbps
+    - nb2_slow_share
+    - nb2_log_tests
+    - nb5_log_kbps
+    - nb5_slow_share
+    - nb5_log_tests
+    # Terrain (build_terrain.py: elev_mean_m, slope_mean_deg, elev_std_m) is built but NOT used:
+    # slope + ruggedness gave a small spatial-CV gain (ROC +0.005) but the forward test on 2026
+    # measurements leaned the other way (ROC −0.008, 95% CI [−0.018, +0.004]). Re-test with 2026 Q4.
+    # Data layers (src/gapmap/layer_features.py: Overture buildings, GHSL, Meta RWI, VIIRS, MLS+OpenCelliD
+    # LTE sites, OSM power / rail / motorway / telecom / public, mobile upload / latency) are NOT used
+    # (Dec 2026): spatial CV and the 2024 -> 2025 backtest improved (buildings+GHSL+VIIRS R² +0.016
+    # [0.007, 0.025]) but the 2026 forward test did not confirm it (R² +0.005 [−0.002, 0.013], ROC −0.006
+    # [−0.012, 0.001]); GHSL, power/rail/motorway and public institutions were worse on the forward set.
+  n_splits: 5
+  random_state: 42
+  lgbm_params:
+    n_estimators: 600
+    learning_rate: 0.05
+    num_leaves: 63
+    min_child_samples: 30
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.8
+  # Speed regression = stack of LightGBM (lgbm_params) + XGBoost + CatBoost, simplex weights on
+  # spatial OOF predictions (methods.SpeedStack). Adopted Dec 2026 (scripts/backtest_methods.py):
+  # backtest R² +0.017 [0.010, 0.024], forward 2026 R² (calibrated) 0.283 -> 0.291 (+0.008
+  # [0.002, 0.014]). Parameters from the team's second prototype. The classifier (gap score, SHAP
+  # reasons) stays LightGBM: in a stack it got 0.86 weight and only +0.003 ROC.
+  regression_stack: [lgb, xgb, cat]   # [lgb] = LightGBM only (the model before Dec 2026)
+  xgboost_params:
+    n_estimators: 420
+    learning_rate: 0.03
+    max_depth: 6
+    min_child_weight: 35.0
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 1.0
+    reg_lambda: 6.0
+    tree_method: hist
+  catboost_params:
+    iterations: 750
+    learning_rate: 0.04
+    depth: 7
+    l2_leaf_reg: 8.0
+    thread_count: -1
+
+signals:
+  # earlier Ookla fixed years used as features (download_ookla.py + combine_ookla.py per year;
+  # 2023 Q1 is missing: files before Q2 2023 have no tile_x / tile_y columns)
+  prior_years: [2023, 2024]
+  # training rows (>= min_tests) take their prior from ONE random earlier quarter, like a blind
+  # spot's sparse prior (needs the quarterly ookla_fixed_{year}q{q} files of the prior years)
+  sparse_prior_training: true
+  # neighbour speed features nb{k}_* from the training year's measured hexes within k rings
+  neighbour_rings: [2, 5]
+  # regression calibration for blind spots (forward.py): backtest = model trained on this year,
+  # scored on the config year's measurements of its blind spots. null = no calibration.
+  calibration_backtest_year: 2024
+
+explain:
+  max_hexes: 20000          # SHAP reasons for this many highest-priority unmeasured hexes (+ all underserved)
+  n_reasons: 3              # reasons per hex shown in the map panel and PDF report
+  n_down: 2                 # factors that lower the gap score most (map panel)
+  # reasons compare a hex with a typical unmeasured hex: interventional TreeSHAP against this many
+  # random unmeasured hexes (reasons.BlindSpotExplainer; 300 -> reason 1 stable for 93% of hexes)
+  background_size: 300
+  background_seed: 0
+  workers: 8                # processes for scripts/explain_zones.py
+
+siting:
+  budget_sites: 50          # number of new sites to recommend
+  coverage_k: 1             # a site covers its own hex + k rings of neighbours (siting resolution)
+  discount_special_landuse: true   # demand × (1 − OSB/industrial/airport/military/port share), see build_landuse.py
+
+# Illustrative mobile coverage scenario (src/gapmap/rf.py, GET /api/simulate). Outdoor signal
+# strength (RSRP) from the Okumura-Hata / COST-231 Hata model + one knife-edge (ITU-R P.526) over the
+# Copernicus DEM; no speeds, no costs. All values below are assumptions, shown in the panel.
+rf:
+  profiles:
+    lte800:  {label: "4G macro, 800 MHz",  freq_mhz: 800,  bandwidth_mhz: 10, resource_blocks: 50,  eirp_dbm: 61, mast_m: 30, model: hata}
+    lte1800: {label: "4G macro, 1800 MHz", freq_mhz: 1800, bandwidth_mhz: 20, resource_blocks: 100, eirp_dbm: 61, mast_m: 30, model: hata}
+    lte_ca:  {label: "4.5G (LTE-A), 800 + 1800 MHz", carriers: [lte800, lte1800],
+              note: "4.5G = LTE-Advanced carrier aggregation. Its coverage is that of the 800 MHz carrier; where the 1800 MHz carrier arrives too, aggregation adds capacity (not computed here)."}
+    nr700:   {label: "5G, 700 MHz (n28)",  freq_mhz: 700,  bandwidth_mhz: 10, resource_blocks: 52,  eirp_dbm: 61, mast_m: 30, model: hata,
+              note: "5G at 700 MHz reaches about as far as 4G at 800 MHz: the same radio model and power, a slightly lower frequency."}
+    nr3500:  {label: "5G, 3.5 GHz (n78)",  freq_mhz: 3500, bandwidth_mhz: 100, resource_blocks: 273, eirp_dbm: 74, mast_m: 30, model: tr38901,
+              note: "5G at 3.5 GHz: much shorter reach than the low bands; its strength is capacity. Path loss from 3GPP TR 38.901 (Hata only covers up to 2 GHz)."}
+  # EIRP 61 dBm = 46 dBm (40 W) transmitter + 17 dBi antenna − 2 dB cable; one antenna in all
+  # directions (no sectors). RSRP = EIRP per resource element (EIRP − 10·log10(12 × resource blocks)).
+  # Resource blocks: LTE 10 / 20 MHz = 50 / 100 (TS 36.101); NR n28 10 MHz at 15 kHz = 52, n78 100 MHz at
+  # 30 kHz = 273 (TS 38.101-1). Bandwidths per carrier are assumptions, not the Turkish operators' holdings.
+  # n78 EIRP 74 dBm = ASSUMPTION for a massive-MIMO radio: 53 dBm (200 W) + 24 dBi beam gain − 3 dB,
+  # applied as if the beam pointed at every hex (no beam sweeping) – optimistic, illustrative only.
+  # Turkey's 5G auction (16 Oct 2025): 700 MHz and 3.5 GHz; service start 1 Apr 2026. No open 5G site data.
+  rx_height_m: 1.5          # phone outdoors
+  margin_db: 8              # shadowing / body-loss margin
+  radius_km: 15
+  tiers_dbm: {good: -95, fair: -105, weak: -115}   # rule-of-thumb LTE RSRP / NR SS-RSRP bands, not speeds
+  backhaul:
+    max_km: 25              # microwave link to an existing site / mast within this distance
+    freq_ghz: 7
+    clearance: 0.6          # share of the first Fresnel zone that must be clear (k = 4/3)
+    fibre_km: 1.2           # a telephone exchange this close = fibre tie-in
+  upgrade:
+    max_km: 10              # existing 4G sites considered for an upgrade
+    target_max_km: 6
+    share_of_new: 0.88      # upgrade preferred if it reaches >= this share of the new site's gap-weighted people
