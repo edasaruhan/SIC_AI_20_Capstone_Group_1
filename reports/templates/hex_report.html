@@ -1,0 +1,132 @@
+<!doctype html>
+{% set d = r.d %}{% set a = d.around %}
+<html lang="en"><head><meta charset="utf-8">
+<title>GapMap Türkiye – Hexagon {{ d.h3 }}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>{% include "report_base.css" %}
+  /* one page: a little tighter than the zone report */
+  @page { margin: 12mm 14mm 12mm; }      /* one page: 6 mm more than the zone report */
+  h2 { margin: 4mm 0 2mm; }
+  table.tight td, .facts td { padding: .7mm 1.5mm; }
+  footer { line-height: 1.4; }
+  .two { grid-template-columns: 1.1fr 1fr; gap: 5mm; }
+  .tiles { margin-top: 3mm; } .lead { margin-top: 3mm; font-size: 10pt; }
+  .facts { font-size: 8.5pt; }
+  .facts td { padding: .8mm 1.5mm; }
+  .facts td.strip-c { width: 24mm; padding-left: 0; padding-right: 0; vertical-align: middle; }
+  .facts td:first-child { color: var(--ink-2); }
+  .badge { font-weight: 600; white-space: nowrap; }
+  .badge .sw { display: inline-block; vertical-align: -.3mm; margin-right: 1.2mm; }
+  .scale { position: relative; height: 2.2mm; border-radius: 1.1mm; margin: 2.5mm 0 1mm;
+           background: linear-gradient(90deg, #e0362c 0%, #e0362c 33.3%, #c8c8c4 33.3%, #c8c8c4 100%); }
+  .scale i { position: absolute; top: -1mm; width: 1mm; height: 4.2mm; background: var(--ink); border-radius: .5mm; transform: translateX(-50%); }
+  .scale-l { display: flex; justify-content: space-between; font-size: 7.5pt; color: var(--ink-2); }
+  .strip { position: relative; height: 1.4mm; background: #ecece8; border-radius: .7mm; }
+  .seq { display: flex; flex-wrap: wrap; gap: 1mm 3mm; font-size: 8pt; color: var(--ink-2); margin-top: 1.5mm; }
+  .seq i { display: inline-block; width: 2.6mm; height: 2.6mm; border-radius: .5mm; margin-right: 1mm; vertical-align: -.4mm; }
+  .strip i { position: absolute; top: -.6mm; width: .8mm; height: 2.6mm; background: var(--ink); border-radius: .4mm; transform: translateX(-50%); }
+</style></head>
+<body>
+<div class="toolbar no-print">
+  {% if pdf_available %}<a href="/report/hex/{{ d.h3 }}.pdf" download="gapmap_hex_{{ d.h3 }}.pdf">Download PDF</a>{% endif %}
+  <button onclick="window.print()">{{ "Print" if pdf_available else "Save as PDF / Print" }}</button>
+  <a href="/?hex={{ d.h3 }}#13/{{ '%.4f'|format(d.lat) }}/{{ '%.4f'|format(d.lon) }}">Open on the map</a>
+</div>
+<div class="sheet">
+  <header>
+    <div>
+      <div class="kicker">GapMap Türkiye · Hexagon fact sheet</div>
+      <h1>{% if a and a.place %}Near {{ a.place.name }}{% elif d.district %}{{ d.district }}{% else %}Hexagon{% endif %}</h1>
+      <div class="districts">{% if d.district %}{{ d.district }} · {% endif %}{{ d.province or "" }}
+        {% if a and a.place %}<span class="muted">· {{ a.place.type or "place" }} {{ '%.1f'|format(a.place.km) }} km away (OSM)</span>{% endif %}</div>
+    </div>
+    <div class="meta">H3 res 8 · <span class="mono">{{ d.h3 }}</span><br>{{ '%.4f'|format(d.lat) }}° N, {{ '%.4f'|format(d.lon) }}° E<br>Generated {{ r.generated }}</div>
+  </header>
+
+  <p class="lead"><span class="badge"><span class="sw" style="{{ r.swatch }}"></span>{{ r.band_label }}</span>:
+  {% if r.measured %}{{ d.fixed_tests|num }} fixed-broadband speed tests in 2025 give a test-weighted mean download of
+    <b>{{ '%.1f'|format(d.fixed_download_kbps / 1000) }} Mb/s</b>, {{ "below" if d.status == "underserved" else "at or above" }} the 10 Mb/s target (ITU / UN 2030).
+  {% elif d.status == "sparse" %}at most 15 people live here and fewer than 100 together with the 6 neighbouring hexagons, so the hexagon is left out of the gap ranking and the expansion zones.
+  {% else %}too few speed tests in 2025 to measure{% if d.p_slow_cal is not none %}; the model gives about <b>{{ d.p_slow_cal|pct }} chance</b> that it measures below 10 Mb/s once it gets enough tests{% endif %}.{% endif %}</p>
+
+  <div class="tiles">
+    <div class="tile"><b>{{ d.population|num }}</b><span>people (WorldPop 2025)</span></div>
+    <div class="tile"><b>{{ d.fixed_tests|num }}</b><span>fixed speed tests in 2025</span></div>
+    {% if r.measured %}
+    <div class="tile"><b>{{ '%.1f'|format(d.fixed_download_kbps / 1000) }}</b><span>Mb/s measured (mean download)</span></div>
+    {% else %}
+    <div class="tile"><b>{{ '%.2f'|format(d.p_underserved) }}</b><span>gap score{% if d.status != "sparse" %} · top {{ (1 - d.risk_pct)|pct }}{% else %} (not ranked){% endif %}</span></div>
+    {% endif %}
+    <div class="tile"><b>{{ "#%d"|format(d.zone_rank) if d.zone_rank else "–" }}</b><span>expansion zone</span></div>
+  </div>
+
+  <div class="two">
+    <div>
+      <h2>Map · the hexagon and {{ r.rings }} rings around it</h2>
+      <div class="map">{{ r.svg|safe }}</div>
+      <p class="note">Hexagons ≈ 0.8 km²; blank = uninhabited; black outline = this hexagon.</p>
+    </div>
+    <div>
+      {% if r.measured %}
+      <h2>Measured speed</h2>
+      <div class="scale"><i style="left:{{ '%.1f'|format(r.speed_pos) }}%"></i></div>
+      <div class="scale-l"><span>1 Mb/s</span><span>10 Mb/s target</span><span>100</span><span>1000</span></div>
+      {% else %}
+      <h2>Gap estimate</h2>
+      <table class="facts">
+        <tr><td>Gap band</td><td class="n">{{ r.band_label.split(" – ")[-1].split(" (")[0] }}</td></tr>
+        {% if d.p_slow_cal is not none %}<tr><td>Chance below 10 Mb/s</td><td class="n">{{ d.p_slow_cal|pct }}</td></tr>{% endif %}
+        {% if d.band_check %}<tr><td>Really slow in {{ d.band_check.year }}, same band</td><td class="n">{{ d.band_check.slow_share|pct }}</td></tr>{% endif %}
+        {% if d.speed_agrees %}<tr><td colspan="2">The speed model also predicts below 10 Mb/s here.</td></tr>{% endif %}
+      </table>
+      {% endif %}
+      <table class="facts" style="margin-top:1.5mm">
+        {% if d.prior %}<tr><td>Earlier tests ({{ d.prior.years }})</td><td class="n">{{ '%.1f'|format(d.prior.kbps / 1000) }} Mb/s · {{ d.prior.tests }} test{{ "" if d.prior.tests == 1 else "s" }}</td></tr>{% endif %}
+        {% if d.later and d.later.tests %}<tr><td>{{ d.later.year }} measurement</td><td class="n"><span class="{{ 'bad' if d.later.kbps < 10000 else 'ok' }}">{{ '%.1f'|format(d.later.kbps / 1000) }} Mb/s</span> · {{ d.later.tests }} test{{ "" if d.later.tests == 1 else "s" }}</td></tr>{% endif %}
+      </table>
+      <h2>Neighbourhood · {{ r.nb_k }} rings</h2>
+      <div class="stack">{% for n in r.neighbourhood %}<span style="flex:{{ n.n }};{{ n.style }}"></span>{% endfor %}</div>
+      <div class="seq">{% for n in r.neighbourhood %}<span><i style="{{ n.style }}"></i>{{ n.label }} {{ n.n }}</span>{% endfor %}</div>
+    </div>
+  </div>
+
+  {% if d.share_special >= 0.10 %}<div class="warn" style="padding:1.2mm 3mm;margin-top:2mm"><b>{{ d.share_special|pct }} industrial, airport, military or port land</b> (OSM): WorldPop can count those buildings as homes – read the numbers with care.</div>{% endif %}
+
+  {% if r.reasons %}
+  <h2>Why the gap score is {{ "lower" if r.reasons_lower else "higher" }} here <span style="text-transform:none;letter-spacing:0;font-weight:400">· SHAP, log-odds {{ "below" if r.reasons_lower else "above" }} a typical unmeasured hexagon</span></h2>
+  <table class="reasons">
+    {% for x in r.reasons %}<tr><td>{{ x.text }}{% if x.ref %} <span class="muted">({{ x.ref }})</span>{% endif %}<div class="bar"><i style="width:{{ 100 * x.share }}%"></i></div></td><td class="n">{{ '%+.2f'|format(x.shap) }}</td></tr>{% endfor %}
+  </table>
+  {% endif %}
+
+  <div class="two" style="grid-template-columns:1fr 1fr">
+    <div>
+      <h2>What is around (OpenStreetMap)</h2>
+      {% if a %}
+      <table class="facts">
+        {% for s in a.services %}<tr><td>{{ s.label }}</td><td class="n">{% if s.in_hex %}{{ s.in_hex }} in this hexagon{% elif s.near %}nearest {{ '%.1f'|format(s.km) }} km{% else %}none within 50 km{% endif %}</td></tr>{% endfor %}
+        {% for n in (a.nature|sort(attribute="km"))[:3] %}<tr><td>{{ {"peak": "Peak", "river": "River", "lake": "Lake / reservoir", "stream": "Stream", "bridge": "Road bridges"}[n.kind] }}{% if n.name %} <span class="note">{{ n.name }}</span>{% endif %}</td>
+          <td class="n">{% if n.kind == "bridge" and n.n_k1 %}{{ n.n_k1 }} within ~1 km{% else %}{{ '%.1f'|format(n.km) }} km{% endif %}</td></tr>{% endfor %}
+        {% if a.terrain %}<tr><td>Terrain (Copernicus DEM)</td><td class="n">{{ a.terrain.elev_m|num }} m{% if a.terrain.slope_deg is not none %} · slope {{ '%.0f'|format(a.terrain.slope_deg) }}°{% endif %}</td></tr>{% endif %}
+      </table>
+      {% else %}<p class="note">No OpenStreetMap context for this hexagon.</p>{% endif %}
+    </div>
+    <div>
+      <h2>Compared with all inhabited hexagons</h2>
+      <table class="facts">
+        {% for c in d.context %}<tr><td>{{ c.label }}</td><td class="strip-c"><div class="strip"><i style="left:{{ 100 * (c.pct or 0) }}%"></i></div></td>
+          <td class="n">{% if c.value is none %}–{% elif c.unit == "km" and c.value < 0.05 %}in this hexagon{% elif c.unit == "km" %}{{ '%.1f'|format(c.value) }} km{% elif c.unit == "share" %}{{ c.value|pct }}{% elif c.unit == "per100" %}{{ '%.1f'|format(c.value) }}{% else %}{{ c.value|num }}{% endif %}</td></tr>{% endfor %}
+      </table>
+    </div>
+  </div>
+
+  <footer>
+    <b>Notes.</b> OSM counts are lower bounds (about a third of Türkiye's schools are mapped). Tick = rank among inhabited hexagons (left = smaller / nearer).
+    Cell positions: OpenCelliD estimates. <b>Method.</b> ≥ 5 Ookla 2025 tests = measured; otherwise a LightGBM gap score for "below 10 Mb/s",
+    and the chance = that score calibrated on hexagons measured a year later. A planning aid, not a coverage guarantee.
+    <b>Data.</b> Speedtest® by Ookla® open data (CC BY-NC-SA 4.0) · WorldPop 2025 (CC BY 4.0) · OpenCelliD (CC BY-SA 4.0) ·
+    © OpenStreetMap contributors (ODbL) · Copernicus DEM GLO-90 · BTK 2025 · geoBoundaries. Non-commercial academic project:
+    SIC 20 AI Capstone, Group 1 (Samsung Innovation Campus).
+  </footer>
+</div>
+</body></html>
