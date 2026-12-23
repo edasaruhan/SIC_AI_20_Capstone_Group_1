@@ -1,0 +1,2189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GapMap Türkiye</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <!-- deck.gl's bundle does not include h3-js; H3HexagonLayer needs the global `h3` loaded first -->
+  <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
+  <script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
+  <style>
+    /* Colours: validated with the dataviz palette validator against the basemap land (#fafaf8).
+       Gap bands = one violet ordinal ramp (model estimate); measured underserved = status red
+       (a measured fact); served = receding neutral; outlines = ink. Violet replaced blue in Dec 2026
+       (user: too similar and dull): the blue bands, drawn at alpha 190, were only ΔE 11.3 apart (low vs
+       medium, below the floor of 15); violet at alpha 240 gives ΔE ≥ 16.1 (all pairs incl. red and
+       grey) and CVD ΔE ≥ 13.1. */
+    :root {
+      --surface: #ffffff; --plane: #f6f6f4; --ink: #191919; --ink-2: #5f5f5f; --line: #e7e7e5;
+      --c-served: #c8c8c4; --c-under: #e0362c; --c-low: #c09aff; --c-medium: #955be3; --c-high: #611ba7;
+      --c-uninh: #ececea; --accent: #8044cb; --warn-bg: #fff6df; --warn-line: #d99a00;
+      --radius: 10px; --side: 360px; --gap: 12px; --insp: 380px;
+    }
+    * { box-sizing: border-box; }
+    /* the hidden attribute must always win: id rules such as #insp { display: flex } override the
+       browser's own [hidden] style, and the card stayed on screen at start-up and after × */
+    [hidden] { display: none !important; }
+    html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--plane); }
+    #map { position: absolute; inset: 0; }
+    /* 3D view (CesiumJS) lies over the map in the same place; panel, bar and cards stay above it */
+    #globe3d { position: absolute; inset: 0; z-index: 1; background: #000; }
+    /* Cesium's logo and credits must stay readable next to the panel; !important because Cesium writes
+       left: 5px into the element's style on every resize */
+    #globe3d .cesium-viewer-bottom { left: calc(var(--side) + 2 * var(--gap)) !important; }
+    body.collapsed #globe3d .cesium-viewer-bottom { left: var(--gap) !important; }
+    body.globe-on .maplibregl-ctrl-bottom-right, body.globe-on .maplibregl-ctrl-bottom-left { display: none; }
+
+    /* ---------- floating panel (HUD) over a full-screen map (user feedback, Dec 2026: the old
+       full-height side panel needed a lot of scrolling; Burak's floating cards looked tidier) ---------- */
+    #side { position: absolute; top: var(--gap); left: var(--gap); width: var(--side); max-height: calc(100% - 2 * var(--gap));
+            background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+            box-shadow: 0 6px 24px rgba(20, 20, 20, .16); display: flex; flex-direction: column; z-index: 10; overflow: hidden; }
+    body.collapsed #side { display: none; }
+    #side header { padding: 12px 14px 11px; display: flex; align-items: center; gap: 10px; background: var(--ink); color: #fff; }
+    #side header h1 { margin: 0; font-size: 16.5px; letter-spacing: -.01em; }
+    #side header p { margin: 1px 0 0; color: #c9c9c5; font-size: 11.5px; }
+    .icon-btn { margin-left: auto; border: 1px solid var(--line); background: var(--surface); border-radius: 8px;
+                width: 30px; height: 30px; cursor: pointer; font-size: 16px; color: var(--ink-2); flex: none; }
+    .icon-btn:hover { background: var(--plane); }
+    #side header .icon-btn { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.25); color: #fff; }
+    #side header .hbtns { margin-left: auto; display: flex; gap: 6px; } #side header .hbtns .icon-btn { margin-left: 0; }
+    #help { font-weight: 700; font-size: 15px; }
+    /* glossary: a small "i" after a term opens its one-sentence definition (hover, focus or tap) */
+    .ti { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 4px;
+          border-radius: 50%; border: 1px solid #a9a9a5; color: #6b6b67; font: italic 700 9.5px/1 Georgia, serif;
+          vertical-align: 1px; cursor: help; user-select: none; flex: none; }
+    .ti:hover, .ti:focus { border-color: var(--ink); color: var(--ink); outline: none; background: var(--plane); }
+    #gloss { position: fixed; z-index: 40; max-width: 300px; background: var(--ink); color: #fff; border-radius: 8px;
+             padding: 8px 11px; font: 12.5px/1.45 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.25); pointer-events: none; }
+    #gloss b { display: block; margin-bottom: 2px; }
+    /* first-visit introduction (again with the ? button in the panel header) */
+    #intro { position: fixed; inset: 0; z-index: 35; background: rgba(20, 20, 20, .5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    #intro .card { width: min(720px, 100%); max-height: min(860px, 94vh); background: var(--surface); border-radius: 14px; overflow: hidden;
+                   display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+    #intro header { background: var(--ink); color: #fff; padding: 16px 20px 14px; }
+    #intro header h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; color: #fff; text-transform: none; }
+    #intro header p { margin: 5px 0 0; color: #d9d9d5; font-size: 13.5px; line-height: 1.45; }
+    #intro .body { overflow-y: auto; padding: 6px 20px 8px; font-size: 13.5px; line-height: 1.5; }
+    #intro h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
+    #intro .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; }
+    #intro .key { display: flex; gap: 8px; align-items: baseline; } #intro .key .sw { flex: none; transform: translateY(1px); }
+    #intro ul { margin: 0; padding-left: 18px; } #intro li { margin: 3px 0; }
+    #intro dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; }
+    #intro dt { font-weight: 650; } #intro dd { margin: 0; color: #3a3a38; }
+    #intro footer { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
+    #intro footer .note { flex: 1; margin: 0; }
+    #intro footer .btn { margin: 0; background: var(--ink); color: #fff; border-color: var(--ink); padding: 8px 18px; }
+    .zkey { display: inline-block; width: 14px; height: 12px; border: 2px solid var(--ink); border-radius: 3px; flex: none; transform: translateY(1px); }
+    @media (max-width: 720px) { #intro { padding: 0; } #intro .card { max-height: 100%; height: 100%; border-radius: 0; }
+                                #intro .cols, #intro dl { grid-template-columns: 1fr; } }
+    #expand { position: absolute; top: var(--gap); left: var(--gap); z-index: 10; box-shadow: 0 1px 6px rgba(0,0,0,.15); }
+    .search { padding: 10px 14px 8px; position: relative; }
+    .search input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--plane); }
+    #results { position: absolute; left: 14px; right: 14px; top: 48px; background: var(--surface); border: 1px solid var(--line);
+               border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.12); z-index: 20; max-height: 360px; overflow-y: auto; }
+    #results .res { padding: 7px 10px; cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 0 8px; }
+    #results .res:hover, #results .res.on { background: var(--plane); }
+    #results .res .s { grid-column: 1; font-size: 12px; color: var(--ink-2); }
+    #results .res .p { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 12px; color: var(--ink-2); }
+    #results .none { padding: 8px 10px; color: var(--ink-2); font-size: 13px; }
+    .tabs { display: flex; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+    .tabs button { border: 0; background: none; padding: 9px 10px; font: inherit; font-weight: 600; color: var(--ink-2);
+                   border-bottom: 2px solid transparent; cursor: pointer; }
+    .tabs button.on { color: var(--ink); border-bottom-color: var(--ink); }
+    .tabs button:disabled { opacity: .4; cursor: default; }
+    .pane { overflow-y: auto; overflow-x: hidden; padding: 12px 14px 16px; flex: 1 1 auto; min-height: 0; }
+    h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); margin: 16px 0 7px;
+         display: flex; align-items: baseline; gap: 6px; }
+    h2 .pill { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 11px; color: var(--ink-2);
+               border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+    h2:first-child { margin-top: 2px; }
+    .note { color: var(--ink-2); font-size: 12px; margin: 6px 0 0; }
+    .muted { color: var(--ink-2); }
+    a, .link { color: var(--accent); cursor: pointer; text-decoration: none; background: none; border: 0; font: inherit; padding: 0; }
+    a:hover, .link:hover { text-decoration: underline; }
+
+    /* KPI tiles */
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .tile { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
+    .tile .v { font-size: 18px; font-weight: 650; letter-spacing: -.01em; }
+    .tile .l { font-size: 11.5px; color: var(--ink-2); line-height: 1.3; margin-top: 1px; }
+    /* coverage filter: segmented control (one preset of visible categories) */
+    .segs { display: flex; flex-wrap: wrap; gap: 3px; background: var(--plane); border-radius: 9px; padding: 3px; }
+    .segs button { flex: 1 1 auto; border: 0; background: none; padding: 5px 6px; border-radius: 7px; font: inherit; font-size: 12px;
+                   font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+    .segs button:hover { color: var(--ink); }
+    .segs button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.16); }
+    select.focus { width: 100%; margin-top: 10px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font: inherit;
+                   font-size: 13px; background: var(--surface); color: var(--ink); }
+    /* collapsible sections, closed by default, so the overview fits without scrolling */
+    details.more { border-top: 1px solid var(--line); margin-top: 12px; }
+    details.more > summary { cursor: pointer; list-style: none; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em;
+                             color: var(--ink-2); font-weight: 600; padding: 10px 0 2px; display: flex; gap: 6px; }
+    details.more > summary::-webkit-details-marker { display: none; }
+    details.more > summary::after { content: "+"; margin-left: auto; font-size: 14px; line-height: 1; }
+    details.more[open] > summary::after { content: "\2013"; }
+    details.more > summary:hover { color: var(--ink); }
+    details.info > summary { cursor: pointer; font-size: 12px; color: var(--accent); margin-top: 6px; }
+
+    /* stacked bar + legend */
+    .stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--surface); }
+    .stack > span { display: block; min-width: 2px; }
+    .legend { margin-top: 8px; display: grid; gap: 2px; }
+    .legend .row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .legend .row .val { margin-left: auto; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+    .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+    .legend .row.toggle { cursor: pointer; user-select: none; border-radius: 6px; padding: 2px 4px; margin: 0 -4px; }
+    .legend .row.toggle:hover { background: var(--plane); }
+    .legend .row.off { opacity: .35; }
+    .legend .row.off .sw { background: transparent !important; outline: 1.5px solid var(--ink-2); }
+    .legend .row .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .legend .row .val { white-space: nowrap; }
+    .legend .row.cap { font-size: 11px; color: var(--ink-2); padding: 0 4px; margin: 0 -4px; }
+    .seqrow { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--ink-2); margin-top: 8px; }
+    .seqrow i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+    /* horizontal bars (forward check, reasons, zones) */
+    .bars { display: grid; gap: 7px; }
+    .bar-row { display: grid; grid-template-columns: 74px 1fr 46px; align-items: center; gap: 8px; font-size: 13px; }
+    .bar-track { height: 10px; background: var(--plane); border-radius: 0 4px 4px 0; }
+    .bar-fill { height: 100%; border-radius: 0 4px 4px 0; }
+    .bar-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    /* selection */
+    .hero { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius); background: var(--plane); }
+    .hero .big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+    .hero .big small { font-size: 15px; font-weight: 600; color: var(--ink-2); }
+    .hero .sub { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
+    .scale { position: relative; height: 8px; margin: 14px 0 4px; border-radius: 4px;
+             background: linear-gradient(90deg, #f4c7c7 0%, #f4c7c7 33.3%, #dfe7f1 33.3%, #dfe7f1 100%); }
+    .scale .mark { position: absolute; top: -5px; width: 3px; height: 18px; background: var(--ink); border-radius: 2px; transform: translateX(-1px); }
+    .scale .thr { position: absolute; top: -3px; height: 14px; border-left: 1.5px dashed var(--ink-2); }
+    .scale-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); }
+    .callout { margin-top: 10px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; }
+    .warn { background: var(--warn-bg); border-left: 3px solid var(--warn-line); padding: 8px 10px; margin-top: 10px; font-size: 13px; border-radius: 4px; }
+    .reason { margin-bottom: 9px; }
+    .reason .t { font-size: 13px; }
+    .reason .ref { font-size: 11.5px; color: var(--ink-2); margin-top: 1px; }
+    h3.sub { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 12px 0 6px; }
+    .reason .bar-track { margin-top: 4px; height: 7px; }
+    .arow { display: grid; grid-template-columns: 1fr auto; gap: 1px 10px; font-size: 13px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+    .arow .val { text-align: right; font-weight: 600; }
+    .arow .sub2 { grid-column: 1 / -1; color: var(--ink-2); font-size: 12px; }
+    .ctx { display: grid; grid-template-columns: 1fr 64px; gap: 2px 10px; align-items: center; font-size: 13px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+    .ctx:last-child { border-bottom: 0; }
+    .ctx .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .ctx .strip { grid-column: 1 / -1; position: relative; height: 4px; background: var(--plane); border-radius: 2px; margin-top: 2px; }
+    .ctx .strip i { position: absolute; top: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); transform: translateX(-5px); border: 2px solid var(--surface); }
+    .ctx .cap { grid-column: 1 / -1; font-size: 11.5px; color: var(--ink-2); }
+    .btn { display: inline-block; margin-top: 12px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--surface); font: inherit; font-weight: 600; cursor: pointer; }
+    .btn:hover { background: var(--plane); }
+    .zone-item { display: grid; grid-template-columns: 30px 1fr; gap: 2px 8px; padding: 7px 6px; border-radius: 8px; cursor: pointer; }
+    .zone-item:hover, .zone-item.on { background: var(--plane); }
+    .zone-item .rk { font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; grid-row: span 2; align-self: center; text-align: right; }
+    .zone-item .bar-track { height: 6px; }
+    .prov-item { display: flex; justify-content: space-between; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    .prov-item:hover { background: var(--plane); }
+    .empty { color: var(--ink-2); padding: 18px 0; text-align: center; }
+    /* layer switches; point markers mirror the map: cell = ink dot, service = white disc with a letter */
+    .layer-row { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 3px 0; cursor: pointer; }
+    .layer-row .muted { margin-left: auto; font-size: 12px; text-align: right; }
+    .mk-svc { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 1.5px solid var(--ink); flex: none;
+              font-size: 9px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+    .mk-relief { width: 12px; height: 12px; border-radius: 3px; flex: none; background: linear-gradient(135deg, #fff 0%, #b9b9b5 100%); border: 1px solid var(--line); }
+    .svc-key { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 2px 0 4px 24px; font-size: 12px; color: var(--ink-2); }
+    .svc-key span { display: inline-flex; gap: 5px; align-items: center; }
+    .svc-key .svc-tog { cursor: pointer; user-select: none; }
+    .svc-key .svc-tog.off { opacity: .35; }
+    /* base-station technologies: 2G grey dot, 3G ring, 4G ink dot, 5G ink tag */
+    .mk-t { flex: none; border-radius: 50%; box-sizing: border-box; }
+    .mk-2g { width: 6px; height: 6px; background: #8a8a86; }
+    .mk-3g { width: 8px; height: 8px; border: 1.5px solid var(--ink); }
+    .mk-4g { width: 7px; height: 7px; background: var(--ink); }
+    .mk-5g { border-radius: 6px; background: var(--ink); color: #fff; font-size: 8px; font-weight: 700; line-height: 11px; padding: 0 3px; }
+    .elev-key { display: block; height: 8px; border-radius: 2px; border: 1px solid var(--line); margin-top: 2px; }
+    .elev-lbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); margin: 1px 0 4px; }
+    .opacity-row { display: flex; align-items: center; gap: 10px; font-size: 13px; margin-bottom: 6px; }
+    .opacity-row input { flex: 1; }
+    .sim-box { margin-top: 8px; padding: 9px 11px; border-radius: 6px; background: var(--surface); border-left: 3px solid #cf5512; font-size: 13px; }
+    .sim-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .sim-row select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+    .sim-row .btn { margin-top: 0; }
+    table.sim { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+    table.sim th { text-align: right; font-weight: 600; color: var(--ink-2); padding: 3px 4px; border-bottom: 1px solid var(--line); }
+    table.sim th:first-child, table.sim td:first-child { text-align: left; }
+    table.sim td { text-align: right; padding: 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    table.sim .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
+    table.sim small { display: block; color: var(--ink-2); font-size: 11px; margin-left: 16px; }
+    table.sim tr.usable td { font-weight: 650; border-top: 1px solid var(--ink); }
+    .up-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+    .up-item .btn { margin-top: 0; padding: 3px 9px; font-size: 12px; grid-row: span 2; align-self: center; }
+    .agree { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--surface); border-left: 3px solid var(--c-high); font-size: 13px; }
+
+    /* map overlays; centred on the map area right of the panel */
+    #status { position: absolute; bottom: 30px; left: calc((100% + var(--side) + var(--gap)) / 2); transform: translateX(-50%);
+              background: var(--surface); padding: 6px 12px; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.2); font-size: 13px; z-index: 5; }
+    body.collapsed #status, body.collapsed #quickbar { left: 50%; }
+    /* quick bar: resolution, background, hexes on / off, 3D (like Burak's top pill) */
+    #quickbar { position: absolute; top: var(--gap); left: calc((100% + var(--side) + var(--gap)) / 2); transform: translateX(-50%);
+                z-index: 6; display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line);
+                border-radius: 999px; padding: 4px; box-shadow: 0 3px 14px rgba(20, 20, 20, .16); font-size: 12.5px; white-space: nowrap; }
+    #quickbar .res { padding: 0 6px 0 10px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+    #quickbar .res i { width: 7px; height: 7px; border-radius: 50%; background: #2f9e59; display: inline-block; }
+    #quickbar .sep { width: 1px; height: 20px; background: var(--line); }
+    #quickbar .seg { display: flex; gap: 2px; }
+    #quickbar button { border: 0; background: none; padding: 5px 11px; border-radius: 999px; font: inherit; font-weight: 600;
+                       color: var(--ink-2); cursor: pointer; }
+    #quickbar button:hover { color: var(--ink); background: var(--plane); }
+    #quickbar button.on { background: var(--ink); color: #fff; }
+    #quickbar .tog::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px;
+                             background: #b8b8b4; vertical-align: 1px; }
+    #quickbar .tog.on::before { background: #7ee2a0; }
+    /* map key for the background (elevation colours, night-light ramp, imagery source, 3D tips) */
+    #mapkey { position: absolute; bottom: 30px; left: calc(var(--side) + 2 * var(--gap)); z-index: 5; width: 270px;
+              background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px;
+              box-shadow: 0 2px 10px rgba(0,0,0,.14); font-size: 11.5px; color: var(--ink-2); line-height: 1.4; }
+    #mapkey b { color: var(--ink); }
+    #mapkey p { margin: 4px 0 0; }
+    body.collapsed #mapkey { left: var(--gap); }
+    body.globe-on #mapkey { bottom: calc(var(--credit-h, 28px) + 6px); }   /* above the 3D credits, which can wrap */
+    /* inspector card: what was clicked (hex, zone, province / district, summary cell), on the right
+       like Burak's "zone banner"; its foot holds the two actions (stats PDF, Street View) */
+    #insp { position: absolute; top: var(--gap); right: var(--gap); width: var(--insp); max-height: calc(100% - 2 * var(--gap) - 96px);
+            background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 6px 24px rgba(20, 20, 20, .18);
+            display: flex; flex-direction: column; z-index: 10; overflow: hidden; }
+    #insp > header { background: var(--ink); color: #fff; padding: 11px 14px 12px; position: relative; }
+    #insp .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-right: 36px; }
+    .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font: 600 11.5px/1.5 system-ui, sans-serif;
+            color: #fff; background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.28); }
+    .chip .sw { width: 9px; height: 9px; border-radius: 50%; }
+    button.chip { cursor: pointer; } button.chip:hover { background: rgba(255,255,255,.2); }
+    #insp > header .ttl { font-size: 17px; font-weight: 650; letter-spacing: -.01em; margin-top: 7px; line-height: 1.25; }
+    #insp > header .ttl small { font-size: 12.5px; font-weight: 500; color: #c9c9c5; }
+    #insp > header .sub { font-size: 12px; color: #c9c9c5; margin-top: 3px; line-height: 1.45; }
+    #insp > header .sub a, #insp > header .sub .link { color: #9cc7ff; }
+    #insp > header .sub .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+    #insp-close { position: absolute; top: 10px; right: 10px; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.25); color: #fff; }
+    #insp .pane { padding-top: 12px; }
+    #insp .tiles .v small { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+    #insp .actions { display: flex; flex-wrap: wrap; gap: 8px; } #insp .actions .btn { margin-top: 12px; }
+    #insp > footer { flex: none; display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--surface); }
+    #insp > footer .btn { margin: 0; flex: 1 1 0; text-align: center; text-decoration: none; color: var(--ink); }
+    #insp > footer .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); flex-grow: 1.4; }
+    #insp > footer .btn.primary:hover { background: #333; }
+    body.insp-open #quickbar, body.insp-open #status { left: calc((100% + var(--side) - var(--insp)) / 2); }
+    body.insp-open.collapsed #quickbar, body.insp-open.collapsed #status { left: calc((100% - var(--insp) - var(--gap)) / 2); }
+    @media (max-width: 1420px) { body.insp-open #quickbar .res, body.insp-open #quickbar .res + .sep { display: none; } }
+    /* hover tooltip (our own: deck.gl's built-in one vanished ~50 ms after it appeared in the interleaved
+       overlay – the hover highlight repaints the map and deck clears its tooltip without picking again) */
+    #tip { position: fixed; z-index: 20; pointer-events: none; max-width: 280px; background: #fff; color: var(--ink);
+           border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.18); padding: 7px 10px; font: 12.5px/1.4 system-ui, sans-serif; }
+    /* Street View viewer: the nearest panorama (server lookup) in a Maps Embed iframe */
+    #sv { position: fixed; inset: 0; z-index: 30; background: rgba(20, 20, 20, .55); display: flex; align-items: center; justify-content: center; }
+    #sv .card { width: min(1180px, 94vw); height: min(760px, 88vh); background: var(--surface); border-radius: 14px; overflow: hidden;
+                display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+    #sv header { background: var(--ink); color: #fff; padding: 10px 14px; display: flex; gap: 12px; align-items: center; }
+    #sv header .t { flex: 1; min-width: 0; }
+    #sv header .t b { font-size: 15px; } #sv header .t div { font-size: 12px; color: #c9c9c5; margin-top: 2px; }
+    #sv header a, #sv header button { color: #fff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.25);
+                                      border-radius: 8px; padding: 5px 10px; font: 13px system-ui, sans-serif; text-decoration: none; cursor: pointer; white-space: nowrap; }
+    #sv header a:hover, #sv header button:hover { background: rgba(255,255,255,.2); }
+    #sv .view { flex: 1; position: relative; background: #2b2b2b; }
+    #sv iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+    #sv .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #e6e6e3;
+               padding: 24px; text-align: center; font-size: 14px; line-height: 1.5; }
+    #sv .msg a { color: #9cc7ff; }
+    @media (max-width: 720px) { #sv .card { width: 100vw; height: 100%; border-radius: 0; } }
+
+    @media (max-width: 720px) {
+      :root { --side: 100%; --gap: 0px; }
+      #map, #globe3d { inset: 0 0 52% 0; }
+      #globe3d .cesium-viewer-bottom { left: 5px !important; }
+      #side { top: auto; bottom: 0; height: 52%; max-height: 52%; width: 100%; border-radius: 14px 14px 0 0; }
+      body.collapsed #map, body.collapsed #globe3d { inset: 0; }
+      #status { left: 50%; bottom: 54%; }
+      #quickbar { left: 50%; top: 8px; max-width: calc(100% - 16px); overflow-x: auto; }
+      #quickbar .res { display: none; }
+      #mapkey { display: none; }
+      #insp { top: auto; bottom: 0; left: 0; right: 0; width: 100%; height: 52%; max-height: 52%; border-radius: 14px 14px 0 0; z-index: 11; }
+      body.insp-open #quickbar, body.insp-open #status { left: 50%; }
+    }
+  </style>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <div>
+      <h1>GapMap Türkiye</h1>
+      <p>Fixed broadband · Ookla 2025 · 10 Mb/s target (ITU / UN 2030)</p>
+    </div>
+    <div class="hbtns"><button class="icon-btn" id="help" title="How to read this map" aria-label="How to read this map">?</button>
+      <button class="icon-btn" id="collapse" title="Hide panel" aria-label="Hide panel">‹</button></div>
+  </header>
+  <div class="search">
+    <input id="q" type="search" placeholder="Search a place, neighbourhood, school… or lat, lon" autocomplete="off"
+           aria-label="Search places" aria-controls="results" />
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button data-tab="overview" class="on" role="tab">Overview</button>
+    <button data-tab="zones" role="tab">Zones</button>
+  </nav>
+  <div class="pane" id="tab-overview"><div class="empty">Loading…</div></div>
+  <div class="pane" id="tab-zones" hidden></div>
+</aside>
+<button class="icon-btn" id="expand" title="Show panel" aria-label="Show panel" hidden>›</button>
+<div id="map"></div>
+<div id="globe3d" hidden></div>
+<div id="quickbar" role="toolbar" aria-label="Map view"></div>
+<div id="mapkey" hidden></div>
+<aside id="insp" hidden aria-label="Details of the selection">
+  <header>
+    <div class="chips" id="insp-chips"></div>
+    <div class="ttl" id="insp-title"></div>
+    <div class="sub" id="insp-sub"></div>
+    <button class="icon-btn" id="insp-close" title="Close (Esc)" aria-label="Close">×</button>
+  </header>
+  <div class="pane" id="insp-body"></div>
+  <footer id="insp-foot"></footer>
+</aside>
+<div id="status" hidden></div>
+<div id="gloss" hidden role="tooltip"></div>
+<div id="intro" hidden role="dialog" aria-modal="true" aria-labelledby="intro-title">
+  <div class="card">
+    <header><h2 id="intro-title">Welcome to GapMap Türkiye</h2>
+      <p>Where in Türkiye is fixed broadband likely to be slower than <b>10 Mb/s</b> – the ITU / UN target for 2030 –
+        and where would new infrastructure reach the most people?</p></header>
+    <div class="body" id="intro-body"></div>
+    <footer><p class="note">Estimates from open data, a planning aid – not a count of people below 10 Mb/s. Open this again with
+      the <b>?</b> button in the panel.</p><button class="btn" id="intro-close">Start exploring</button></footer>
+  </div>
+</div>
+<div id="tip" hidden></div>
+<div id="sv" hidden role="dialog" aria-modal="true" aria-label="Street View">
+  <div class="card">
+    <header><div class="t"><b id="sv-title">Street View</b><div id="sv-meta"></div></div>
+      <a id="sv-maps" href="#" target="_blank" rel="noopener" hidden>Open in Google Maps</a>
+      <button id="sv-close" title="Close (Esc)" aria-label="Close">×</button></header>
+    <div class="view" id="sv-view"></div>
+  </div>
+</div>
+
+<script>
+const API = location.origin.startsWith("http") ? location.origin : "http://127.0.0.1:8000";
+// satellite background source (Esri World Imagery with a key, else EOX Sentinel-2), asked for at once
+// Physical-map background (user request, Dec 2026): elevation colours (hypsometric tint) computed
+// in the browser from the same open terrarium DEM tiles as the relief, through a custom MapLibre
+// protocol (MapLibre 4 has no color-relief layer; it came in v5.6, and upgrading would also touch
+// deck.gl's interleaving). Muted atlas ramp, so the hex outlines stay the strongest colours.
+const ELEV_MAX = 4000;
+const ELEV_STOPS = [[-500, "#a9c79c"], [0, "#a9c79c"], [150, "#b9d1a1"], [400, "#cddaa8"], [700, "#e1e1b1"],
+  [1000, "#e8d7a3"], [1500, "#ddc08e"], [2000, "#cca581"], [2500, "#b89379"], [3000, "#a9968e"],
+  [3500, "#cdc8c3"], [4000, "#f3f1ee"]];
+const ELEV_LUT = (() => {          // RGB per metre from -500 to ELEV_MAX
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));      // (rgb() is defined later)
+  const lut = new Uint8Array((ELEV_MAX + 501) * 3), stops = ELEV_STOPS.map(([e, c]) => [e, hex(c)]);
+  for (let e = -500, k = 0; e <= ELEV_MAX; e++) {
+    while (k < stops.length - 2 && e > stops[k + 1][0]) k++;
+    const [e0, c0] = stops[k], [e1, c1] = stops[k + 1], t = Math.min(1, Math.max(0, (e - e0) / (e1 - e0)));
+    for (let j = 0; j < 3; j++) lut[(e + 500) * 3 + j] = Math.round(c0[j] + t * (c1[j] - c0[j]));
+  }
+  return lut;
+})();
+const DEM_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/";
+// a terrarium tile -> elevation colours (2D protocol and the 3D view); sea = at or below 0 m in blue for
+// the 3D view (in 2D the basemap's water layer lies on top; inland lakes stay land-coloured in 3D)
+const SEA_RGB = [169, 200, 224];         // #a9c8e0, the 2D physical water colour
+async function colourDemTile(blob, sea = false) {
+  const bmp = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const cv = new OffscreenCanvas(bmp.width, bmp.height), g = cv.getContext("2d", { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0);
+  const img = g.getImageData(0, 0, bmp.width, bmp.height), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const e = Math.round(d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768);     // terrarium encoding
+    if (sea && e <= 0) { d[i] = SEA_RGB[0]; d[i + 1] = SEA_RGB[1]; d[i + 2] = SEA_RGB[2]; d[i + 3] = 255; continue; }
+    const o = (Math.min(ELEV_MAX, Math.max(-500, e)) + 500) * 3;
+    d[i] = ELEV_LUT[o]; d[i + 1] = ELEV_LUT[o + 1]; d[i + 2] = ELEV_LUT[o + 2]; d[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return cv;
+}
+maplibregl.addProtocol("physical", async (params, abort) => {
+  const r = await fetch(params.url.replace("physical://", DEM_TILES), { signal: abort.signal });
+  if (!r.ok) throw new Error(`DEM tile ${r.status}`);
+  const cv = await colourDemTile(await r.blob());
+  return { data: await (await cv.convertToBlob({ type: "image/png" })).arrayBuffer() };
+});
+let imagery;                 // undefined while loading, null if the API did not answer
+const imageryReady = fetch(`${API}/api/imagery`).then(r => r.ok ? r.json() : null).catch(() => null)
+  .then(src => { imagery = src; return src; });
+
+// ---------- colours & labels ----------------------------------------------------------------
+const CAT = {   // map category: measured status, or gap band of an unmeasured hex
+  served:      { hex: "#c8c8c4", label: "Served",            short: "measured ≥ 10 Mb/s", long: "Measured ≥ 10 Mb/s" },
+  underserved: { hex: "#e0362c", label: "Underserved",       short: "measured < 10 Mb/s", long: "Measured < 10 Mb/s" },
+  high:        { hex: "#611ba7", label: "High gap",         short: "top 10% gap score", long: "Unmeasured · top 10% gap score" },
+  medium:      { hex: "#955be3", label: "Medium gap",       short: "next 20%", long: "Unmeasured · next 20%" },
+  low:         { hex: "#c09aff", label: "Low gap",          short: "other 70%", long: "Unmeasured · remaining 70%" },
+  // sparse = drawn as an outline, not a fill: every pale fill tested was within ΔE 5 of the served
+  // grey on the map (palette validator, Dec 2026), so the encoding is "no fill" instead
+  sparse:      { hex: "#9b9b97", label: "Sparse",            short: "≤ 15 people, not ranked", long: "≤ 15 people, almost empty around · not ranked", outline: true },
+};
+const CAT_ORDER = ["underserved", "high", "medium", "low", "served", "sparse"];
+const SEQ = ["#ebe3fc", "#ceb6fc", "#a97cf0", "#8044cb", "#531d8d"];   // coarse: gap-weighted share
+const BINS = [0.05, 0.15, 0.30, 0.50];
+const SEQ_LABELS = ["< 5%", "5–15%", "15–30%", "30–50%", "≥ 50%"];
+const INK = [25, 25, 25], WHITE = [255, 255, 255];
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const LANDUSE = { osb: "an organised industrial zone (OSB)", industrial: "industrial land", airport: "an airport",
+                  military: "a military area", port: "a port" };
+
+// ---------- formatting ----------------------------------------------------------------------
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = v => v == null ? "–" : Math.round(v).toLocaleString("en-US");
+const big = v => v == null ? "–" : v >= 1e6 ? (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + " M" : v >= 1e3 ? Math.round(v / 1e3) + " k" : Math.round(v).toString();
+const pct = (v, d = 0) => v == null ? "–" : (100 * v).toFixed(d) + "%";
+const mbps = kbps => kbps == null ? "–" : (kbps / 1000 >= 100 ? Math.round(kbps / 1000) : (kbps / 1000).toFixed(1));
+const fmtCtx = c => c.value == null ? "–" : c.unit === "km" ? (c.value < 0.05 ? "in this hex" : (c.value < 10 ? c.value.toFixed(1) : Math.round(c.value)) + " km")
+  : c.unit === "share" ? pct(c.value) : c.unit === "per100" ? c.value.toFixed(1) : Math.round(c.value).toString();
+const swatch = hex => `<span class="sw" style="background:${hex}"></span>`;
+const kmTxt = v => (v < 10 ? v.toFixed(1) : Math.round(v)) + " km";
+// "What is around" (OpenStreetMap + Copernicus DEM, src/gapmap/around.py)
+function aroundHtml(a) {
+  const row = (label, value, sub) => `<div class="arow"><span>${esc(label)}</span><span class="val">${value}</span>${sub ? `<span class="sub2">${esc(sub)}</span>` : ""}</div>`;
+  let h = `<h2>What is around</h2>`;
+  for (const s of a.services) {
+    const v = s.in_hex ? `${s.in_hex} in this hex` : s.near ? `nearest ${kmTxt(s.km)}` : "none mapped within 50 km";
+    h += row(s.label, v, s.name);
+  }
+  const NAT = { peak: "Peak", river: "River", lake: "Lake / reservoir", stream: "Stream", bridge: "Road bridges" };
+  for (const n of a.nature) {
+    if (n.kind === "bridge") h += row(NAT.bridge, n.n_k1 ? `${n.n_k1} within ~1 km` : `nearest ${kmTxt(n.km)}`);
+    else if (n.kind === "peak") h += row(NAT.peak, `${kmTxt(n.km)}`, `${n.name}${n.ele ? ` · ${num(n.ele)} m` : ""}`);
+    else h += row(NAT[n.kind], kmTxt(n.km), n.name || (n.kind === "stream" ? "" : "unnamed"));
+  }
+  if (a.terrain) {
+    const s = a.terrain.slope_deg, q = s == null ? "" : s < 2 ? "flat" : s >= 15 ? "steep" : "";
+    h += row("Terrain", `${num(a.terrain.elev_m)} m${s == null ? "" : ` · slope ${s.toFixed(0)}°`}`, q);
+  }
+  return h + `<p class="note">OpenStreetMap (ODbL) and Copernicus DEM. Schools and health centres are only partly mapped in OSM (about a third of schools in Türkiye), so “none mapped” does not mean there is none.</p>`;
+}
+// Street View (user feedback, Dec 2026: four look-around links at the end of a long panel were too
+// much scrolling): ONE button in the inspector's foot. It opens Google's panorama nearest to the
+// point that opened the selection – the map click, the search result or the picked point (an area:
+// the centre of its most populous hex, src/gapmap/stats_report.py look_point). From a hex centre,
+// often a field, Street View found nothing.
+function lookPoint(d) {
+  const at = state.lookAt?.h3 === d.h3 ? state.lookAt : null;
+  return at ? { lat: at.lat, lon: at.lon, how: at.how } : { lat: d.lat, lon: d.lon, how: null };
+}
+// With both Google keys (feature/streetview-nearest): /api/streetview finds Google's nearest
+// panorama (radius 50 m, then up to 10 km) and the app shows it in its own viewer, facing the point,
+// with its distance and date. Without the keys: the Google Maps link as before.
+const mapsPano = p => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+const svEl = document.getElementById("sv");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const svDate = d => { const [y, m] = (d || "").split("-"); return !y ? "date unknown" : m ? `${MONTHS[+m - 1]} ${y}` : y; };
+const svDist = m => m < 1000 ? `${m} m` : `${+(m / 1000).toFixed(1)} km`;
+function closeStreetView() { svEl.hidden = true; document.getElementById("sv-view").innerHTML = ""; }
+document.getElementById("sv-close").onclick = closeStreetView;
+svEl.onclick = e => { if (e.target === svEl) closeStreetView(); };
+async function openStreetView(p) {
+  if (!state.summary?.streetview_viewer) { window.open(mapsPano(p), "_blank", "noopener"); return; }
+  const where = p.how ? `the point you ${p.how}` : p.name ? `${p.name} (the most populous hexagon)` : "the hexagon centre";
+  const view = document.getElementById("sv-view"), meta = document.getElementById("sv-meta"), link = document.getElementById("sv-maps");
+  const msg = h => { view.innerHTML = `<div class="msg"><div>${h}</div></div>`; };
+  document.getElementById("sv-title").textContent = "Street View";
+  meta.textContent = `Looking for the panorama nearest to ${where} …`;
+  link.href = mapsPano(p); link.hidden = true; msg("Looking for the nearest panorama …");
+  svEl.hidden = false;
+  const token = svEl.dataset.token = String(Math.random());
+  let r = null;
+  try { r = await (await fetch(`${API}/api/streetview?lat=${p.lat}&lon=${p.lon}`)).json(); } catch (e) { r = { status: "error" }; }
+  if (svEl.hidden || svEl.dataset.token !== token) return;          // closed or replaced meanwhile
+  link.href = r.maps || mapsPano(p); link.hidden = false;
+  if (r.status === "ok" && r.embed) {
+    document.getElementById("sv-title").textContent = r.distance_m <= 50 ? "Street View" : `Street View · ${svDist(r.distance_m)} away`;
+    meta.textContent = (r.distance_m <= 50 ? `Panorama at ${where}` : `Nearest panorama, ${svDist(r.distance_m)} from ${where}${r.heading != null ? ", facing it" : ""}`)
+      + ` · photographed ${svDate(r.date)} · ${r.copyright || "© Google"}`;
+    view.innerHTML = `<iframe src="${esc(r.embed)}" allowfullscreen loading="lazy" referrerpolicy="strict-origin-when-cross-origin" title="Google Street View"></iframe>`;
+  } else if (r.status === "none") {
+    meta.textContent = `No panorama within ${svDist(r.radius_m)} of ${where}`;
+    msg(`Google has no Street View panorama within ${svDist(r.radius_m)} of this point.<br>Google Maps can still show it on the satellite map.`);
+    link.href = `https://www.google.com/maps/@${p.lat.toFixed(6)},${p.lon.toFixed(6)},1500m/data=!3m1!1e3`;
+  } else {
+    meta.textContent = "The panorama search did not answer";
+    msg(`The Street View search failed${r.message ? ` (${esc(r.message)})` : ""}. Open the point in Google Maps instead.`);
+  }
+}
+const swStyle = k => CAT[k].outline ? `background:#fff;box-shadow:inset 0 0 0 1.5px ${CAT[k].hex}` : `background:${CAT[k].hex}`;
+const catSwatch = k => `<span class="sw" style="${swStyle(k)}"></span>`;
+
+// ---------- state ---------------------------------------------------------------------------
+const state = { summary: null, zones: null, res: null, items: [], hidden: new Set(), selected: null, labelLayerId: null,
+                layers: { zones: true, stations: false, services: false, telecom: false, relief: false },
+                points: { services: null, telecom: null, lte: null, nr: null, gsm: null, umts: null },
+                svcHidden: new Set(), opHidden: new Set(), techHidden: new Set(["2G", "3G"]),
+                background: "map", hexOpacity: 1, hexesOn: true, layersOpen: false, pin: null, view3d: false, hexTileUrl: null,
+                sim: null, simProfile: "lte800", simProfiles: { lte800: "4G macro, 800 MHz" } };      // the full list comes with /api/summary
+// The map settings (layers, background, hex opacity, hidden categories) are kept in this browser
+// (localStorage) between visits; a ?layers= link overrides them.
+const STORE_KEY = "gapmap.settings.v1";
+try {
+  const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+  if (s) {
+    for (const k in s.layers || {}) if (k in state.layers) state.layers[k] = !!s.layers[k];
+    if (s.layers?.cells || s.layers?.lte) state.layers.stations = true;     // the two old cell layers (before Dec 2026)
+    if (Array.isArray(s.techHidden)) state.techHidden = new Set(s.techHidden);
+    if (["map", "physical", "satellite", "night"].includes(s.background)) state.background = s.background;
+    if (s.hexOpacity >= 0.1 && s.hexOpacity <= 1) state.hexOpacity = s.hexOpacity;
+    if (s.hexesOn === false) state.hexesOn = false;
+    if (s.layersOpen) state.layersOpen = true;
+    state.hidden = new Set(s.hidden || []); state.svcHidden = new Set(s.svcHidden || []); state.opHidden = new Set(s.opHidden || []);
+  }
+} catch (e) { /* private mode or broken entry: defaults */ }
+function saveSettings() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ layers: state.layers, background: state.background, hexOpacity: state.hexOpacity, hexesOn: state.hexesOn, layersOpen: state.layersOpen,
+      hidden: [...state.hidden], svcHidden: [...state.svcHidden], opHidden: [...state.opHidden], techHidden: [...state.techHidden] }));
+  } catch (e) { /* ignore */ }
+}
+// optional ?layers=stations,services,telecom,relief (and "-zones" to hide the zones; the old names
+// cells / lte open the base stations) and
+// ?bg=satellite|night, e.g. for a demo link or a headless screenshot
+const QS = new URLSearchParams(location.search);
+for (const k of (QS.get("layers") || "").split(",").filter(Boolean)) {
+  const off = k.startsWith("-"), key = k.replace(/^-/, "").replace(/^(cells|lte)$/, "stations");
+  if (key in state.layers) state.layers[key] = !off;
+}
+if (["map", "physical", "satellite", "night"].includes(QS.get("bg"))) state.background = QS.get("bg");
+if (QS.get("layers")) state.layersOpen = true;
+state.view3d = QS.get("view") === "3d";     // ?view=3d opens the 3D terrain view (not kept between visits)
+const statusEl = document.getElementById("status");
+const showStatus = msg => { statusEl.textContent = msg || ""; statusEl.hidden = !msg; };
+
+// ---------- tabs & panel --------------------------------------------------------------------
+function setTab(name) {
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  ["overview", "zones"].forEach(t => document.getElementById("tab-" + t).hidden = t !== name);
+}
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => !b.disabled && setTab(b.dataset.tab)));
+function setCollapsed(c) {
+  document.body.classList.toggle("collapsed", c);
+  document.getElementById("expand").hidden = !c;
+  setTimeout(() => map.resize(), 0);
+}
+document.getElementById("collapse").onclick = () => setCollapsed(true);
+document.getElementById("expand").onclick = () => setCollapsed(false);
+
+// ---------- overview ------------------------------------------------------------------------
+// Coverage filter (like Burak's "coverage layer filter"): presets of the categories to show. The
+// legend rows still toggle single categories (a mix that matches no preset highlights none).
+// Zoomed out (res 5-7 summary cells), an active filter draws the chosen categories as res-8 dots
+// from the hex tiles instead (src/gapmap/hextiles.py), so the filter works at every zoom.
+const FILTERS = [["all", "All", CAT_ORDER], ["underserved", "Underserved", ["underserved"]], ["high", "High gap", ["high"]],
+                 ["gaps", "All gaps", ["high", "medium", "low"]], ["served", "Served", ["served"]]];
+function currentFilter() {
+  for (const [k, , show] of FILTERS) if (CAT_ORDER.every(c => show.includes(c) !== state.hidden.has(c))) return k;
+  return null;
+}
+function setFilter(key) {
+  const show = FILTERS.find(f => f[0] === key)[2];
+  state.hidden = new Set(CAT_ORDER.filter(c => !show.includes(c)));
+  applyHidden();
+}
+function applyHidden() { saveSettings(); refreshLegend(); buildHexLayer(); redraw(); }
+// zoomed out with a filter: res-8 dots (raster tiles) instead of the summary cells
+const rasterHexes = () => !state.view3d && !state.sim && state.hexesOn && state.res != null && state.res !== 8 && state.hidden.size > 0;
+const resPill = () => state.sim && !state.view3d ? "coverage scenario" : state.view3d || state.res === 8 ? "res 8 hexes"
+  : rasterHexes() ? "res-8 hexes as dots" : `res ${state.res ?? 5} summary cells`;
+
+function legendHtml() {
+  if (state.sim && !state.view3d) {   // a coverage scenario replaces the gap hexes on the (2D) map
+    return `<div class="legend">` + SIM_ORDER.map(k => `<div class="row">${simSw(k)}<span><b>${SIM[k].label}</b> <span class="muted">· ${SIM[k].dbm} dBm</span></span></div>`).join("")
+      + `</div><p class="note">Coverage scenario on the map (illustrative): estimated outdoor signal from one site; not a speed, not today's coverage. The gap colours return when the scenario is cleared.</p><button class="btn" id="sim-clear3">Clear scenario</button>`;
+  }
+  const c = state.summary?.categories, f = currentFilter();
+  let h = `<div class="segs" role="radiogroup" aria-label="Coverage filter">${FILTERS.map(([k, label]) =>
+    `<button data-filter="${k}" class="${f === k ? "on" : ""}" role="radio" aria-checked="${f === k}">${label}</button>`).join("")}</div>`;
+  h += `<div class="legend"><div class="row cap"><span>Click a row to show / hide it</span><span class="val">hexes · people</span></div>`
+    + CAT_ORDER.map(k => `<div class="row toggle ${state.hidden.has(k) ? "off" : ""}" data-cat="${k}" title="${esc(CAT[k].long)} – click to show / hide">
+        ${catSwatch(k)}<span class="lbl"><b>${esc(CAT[k].label)}</b>${ti(k)} <span class="muted">· ${esc(CAT[k].short)}</span></span>
+        <span class="val">${c ? `${num(c[k].hexes)} · ${big(c[k].people)}` : ""}</span></div>`).join("") + `</div>`;
+  if (!state.hexesOn) h += `<p class="note">Hexes are hidden – switch them on in the bar above the map.</p>`;
+  else if (rasterHexes()) h += `<p class="note">Zoomed out: each dot is one res-8 hex of the categories shown. Zoom in to click single hexes.</p>`;
+  else if (!state.view3d && state.res != null && state.res !== 8) {
+    h += `<div class="seqrow">${SEQ.map((col, i) => `<span><i style="background:${col}"></i>${SEQ_LABELS[i]}</span>`).join("")}</div>
+      <p class="note">Zoomed out: share of gap-weighted people per cell (fainter = fewer people). Pick a filter to see the hexes of one category.</p>`;
+  } else {
+    h += `<p class="note">Purple = <b>gap score</b>${ti("gap_score")} of hexes with &lt; 5 speed tests (darker = larger likely gap below 10 Mb/s). Red and grey = measured. Outlined = sparse, not ranked.</p>`;
+  }
+  return h;
+}
+
+function renderOverview() {
+  const s = state.summary, el = document.getElementById("tab-overview");
+  if (!s) return;
+  const c = s.categories, unmeasured = c.high.people + c.medium.people + c.low.people;
+  let html = `<div class="tiles">
+      <div class="tile" title="People in hexes with ≥ 5 fixed speed tests in 2025"><div class="v">${pct(s.measured_share)}</div><div class="l">people with reliable speed data${ti("measured")}</div></div>
+      <div class="tile" title="People in inhabited hexes with fewer than 5 tests (sparse hexes not counted)"><div class="v">${big(unmeasured)}</div><div class="l">people without enough tests${ti("unmeasured")}</div></div>
+      <div class="tile" title="People in unmeasured hexes of the high gap band (top 10% gap score)"><div class="v">${big(c.high.people)}</div><div class="l">people in high-gap hexes${ti("high")}</div></div>
+      <div class="tile" title="Greedy maximal coverage on people × gap score"><div class="v">${s.zones.length}</div><div class="l">expansion zones${ti("zone")}</div></div>
+    </div>
+    <h2>Coverage <span class="pill" id="cov-res">${resPill()}</span></h2>
+    <div id="legend">${legendHtml()}</div>
+    <select class="focus" id="prov-select" aria-label="Province focus"><option value="">Province focus: all 81 provinces</option>
+      ${[...s.provinces].sort((a, b) => a.name.localeCompare(b.name, "tr")).map(p => `<option>${esc(p.name)}</option>`).join("")}</select>
+    <details class="more" id="layers-box" ${state.layersOpen ? "open" : ""}><summary>Layers</summary><div id="layers" style="margin-top:6px">${layersHtml()}</div></details>`;
+  const v = s.validation;
+  if (v) {
+    const maxv = Math.max(...Object.values(v.bands));
+    html += `<details class="more"><summary>Does the gap score work? ${v.year} check</summary>
+      <div class="bars" style="margin-top:8px">${["high", "medium", "low"].filter(b => b in v.bands).map(b => `
+        <div class="bar-row" title="${esc(CAT[b].label)}: ${pct(v.bands[b], 1)} were below 10 Mb/s in ${v.year}">
+          <span>${esc(CAT[b].label)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${100 * v.bands[b] / maxv}%;background:${CAT[b].hex}"></div></div>
+          <span class="num">${pct(v.bands[b])}</span></div>`).join("")}</div>
+      <p class="note">Hexes unmeasured in 2025 that got ≥ 5 tests in ${v.year}: share really below 10 Mb/s, by the gap band the 2025 model gave them.${v.bands_cal ? ` The calibrated chance the model gave these hexes: ${["high", "medium", "low"].filter(b => b in v.bands_cal).map(b => `${b} ${pct(v.bands_cal[b])}`).join(", ")}.` : " The score ranks; it is not a probability."}</p></details>`;
+  }
+  html += `<details class="more"><summary>Highest gap share by province</summary>
+      ${s.provinces.slice(0, 8).map(p => `<div class="prov-item" data-prov="${esc(p.name)}"><span>${esc(p.name)}</span>
+        <span class="muted">${pct(p.risk_share, 1)} · ${big(p.unmeasured_people)} unmeasured</span></div>`).join("")}</details>
+    <p class="note" style="margin-top:12px">Data: Speedtest® by Ookla® open data (CC BY-NC-SA), WorldPop 2025, OpenCelliD, OpenStreetMap, BTK. Non-commercial, academic use.</p>`;
+  el.innerHTML = html;
+  bindLayers();
+  bindLegend();
+  el.querySelectorAll(".prov-item").forEach(x => x.onclick = () => goToProvince(x.dataset.prov));
+  const lb = document.getElementById("layers-box");
+  lb.ontoggle = () => { state.layersOpen = lb.open; saveSettings(); };
+  const ps = document.getElementById("prov-select");
+  ps.onchange = () => { if (ps.value) goToProvince(ps.value); ps.value = ""; };
+}
+function bindLegend() {
+  document.querySelectorAll("#legend .row.toggle").forEach(r => r.onclick = () => {
+    const k = r.dataset.cat;
+    state.hidden.has(k) ? state.hidden.delete(k) : state.hidden.add(k);
+    applyHidden();
+  });
+  document.querySelectorAll("#legend [data-filter]").forEach(b => b.onclick = () => setFilter(b.dataset.filter));
+}
+function refreshLegend() {
+  const el = document.getElementById("legend");
+  if (el) { el.innerHTML = legendHtml(); bindLegend(); }
+  const r = document.getElementById("cov-res");
+  if (r) r.textContent = resPill();
+  const c = document.getElementById("sim-clear3");
+  if (c) c.onclick = () => { state.sim = null; refreshSim(); };
+  renderQuickbar();
+}
+
+// ---------- quick bar & map key -------------------------------------------------------------
+// Top bar over the map (like Burak's): what the map shows, the background, hexes on / off, 3D.
+function renderQuickbar() {
+  const q = document.getElementById("quickbar");
+  if (!q) return;
+  const label = state.sim && !state.view3d ? "Coverage scenario" : state.view3d ? "H3 res 8 · ~0.8 km² hexes · 3D"
+    : state.res === 8 ? "H3 res 8 · ~0.8 km² hexes" : rasterHexes() ? "Res-8 hexes as dots" : `H3 res ${state.res ?? 5} summary cells`;
+  q.innerHTML = `<span class="res"><i></i>${label}</span><span class="sep"></span>
+    <span class="seg" role="radiogroup" aria-label="Background">${Object.entries(BACKGROUNDS).map(([k, txt]) =>
+      `<button data-bg="${k}" class="${state.background === k ? "on" : ""}" role="radio" aria-checked="${state.background === k}"
+        ${k === "satellite" && imagery === null ? `disabled title="Satellite imagery is not available (the API did not answer)"` : ""}>${txt}</button>`).join("")}</span>
+    <span class="sep"></span>
+    <button class="tog ${state.hexesOn ? "on" : ""}" data-tog="hexes" title="Show or hide the hexes" aria-pressed="${state.hexesOn}">Hexes</button>
+    <button class="tog ${state.view3d ? "on" : ""}" data-tog="3d" title="3D view: terrain relief, here" aria-pressed="${state.view3d}">3D</button>`;
+  q.querySelectorAll("[data-bg]").forEach(b => b.onclick = () => {
+    state.background = b.dataset.bg; saveSettings(); setBackground(); refreshLayers();
+    if (state.items) buildHexLayer();       // outlines on photo-like backgrounds, filled hexes on the map
+    redraw();
+  });
+  q.querySelector('[data-tog="hexes"]').onclick = () => { state.hexesOn = !state.hexesOn; saveSettings(); refreshLegend(); redraw(); };
+  q.querySelector('[data-tog="3d"]').onclick = () => { state.view3d = !state.view3d; set3d(true); refreshLayers(); };
+  renderMapKey();
+}
+const NIGHT_RAMP = "rgb(10,12,24), rgb(38,34,58), rgb(120,72,40), rgb(222,150,52), rgb(255,222,120), rgb(255,255,235)";  // tiles.py RAMP
+function renderMapKey() {
+  const k = document.getElementById("mapkey");
+  if (!k) return;
+  const parts = [];
+  if (state.background === "physical") parts.push(`<b>Elevation</b>
+    <span class="elev-key" style="background:linear-gradient(90deg, ${ELEV_STOPS.filter(s => s[0] >= 0).map(s => `${s[1]} ${(100 * s[0] / ELEV_MAX).toFixed(1)}%`).join(", ")})"></span>
+    <span class="elev-lbl"><span>0 m</span><span>1,000</span><span>2,000</span><span>3,000</span><span>4,000+</span></span>
+    Terrain Tiles (SRTM, about 30–90 m; Mapzen / AWS). Hexes are drawn as coloured outlines.`);
+  if (state.background === "night") parts.push(`<b>Night lights ${state.summary?.night_year ?? ""}</b>
+    <span class="elev-key" style="background:linear-gradient(90deg, ${NIGHT_RAMP})"></span>
+    <span class="elev-lbl"><span>0.3</span><span>3</span><span>30</span><span>300 nW/cm²/sr</span></span>
+    VIIRS annual average (Earth Observation Group, Payne Institute), drawn only inside Türkiye; one pixel is about 500 m, smoothed when zoomed in. A dark village is not necessarily offline.`);
+  if (state.background === "satellite" && imagery) parts.push(`<b>Satellite</b><p>${esc(imagery.note)}</p>`);
+  if (state.view3d) parts.push(`<b>3D view</b><p>${G.cfg && !G.cfg.ion_token ? "No CESIUM_ION_TOKEN in .env: flat ground. " : "Terrain: Cesium World Terrain. "}Drag to move · wheel or right-drag to zoom · <b>Ctrl + drag</b> or the middle button to tilt and turn. Hexes are draped on the ground; point layers, hover info and the coverage scenario are 2D only.</p>`);
+  k.innerHTML = parts.join(`<div style="height:7px"></div>`);
+  k.hidden = !parts.length;
+}
+
+// ---------- layer switches ------------------------------------------------------------------
+const SVC = { school: { letter: "S", label: "School" }, hospital: { letter: "H", label: "Hospital" },
+              clinic: { letter: "C", label: "Health centre / clinic" }, pharmacy: { letter: "P", label: "Pharmacy" } };
+const RADIO = { GSM: "2G (GSM)", UMTS: "3G (UMTS)", LTE: "4G (LTE)", NR: "5G (NR)" };
+const SERVICE_ZOOM = 10;     // services are fetched for the view only from this zoom (~50 k points in Türkiye)
+const TELECOM_ZOOM = 8;      // towers / exchanges (8 k points, loaded once) are drawn from this zoom
+// below these zooms services / towers are small rings without a letter: at city zoom 10–12 a
+// lettered disc per school and pharmacy covered whole districts (user feedback, Dec 2026)
+const SERVICE_LETTER_ZOOM = 13, TELECOM_LETTER_ZOOM = 11;
+const TEL = { comm_mast: { letter: "T", label: "Communication tower" }, telecom: { letter: "E", label: "Telephone exchange" } };
+const OPERATORS = ["Turkcell", "Vodafone", "Türk Telekom"];
+// Base stations (user feedback, Dec 2026: one layer by technology). 4G = LTE eNodeB sites and 5G =
+// NR cell groups, loaded once; 2G / 3G = cell groups (~400 m), many and mostly old, so only for the
+// view from GROUP_ZOOM. 4.5G (carrier aggregation) is not in any cell database - see the layer note.
+const TECH = { "2G": { layer: "gsm", radio: "GSM" }, "3G": { layer: "umts", radio: "UMTS" },
+               "4G": { layer: "lte", radio: "LTE" }, "5G": { layer: "nr", radio: "NR" } };
+const GROUP_ZOOM = 10;
+const techOn = t => state.layers.stations && !state.techHidden.has(t);
+const bboxQuery = () => { const b = map.getBounds(); return `&bbox=${[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(4)).join(",")}`; };
+const BACKGROUNDS = { map: "Map", physical: "Physical", satellite: "Satellite", night: "Night lights" };
+function layersHtml() {
+  const L = state.layers, row = (key, marker, label, hint = "") =>
+    `<label class="layer-row"><input type="checkbox" data-layer="${key}" ${L[key] ? "checked" : ""}/>${marker}<span>${label}</span>${hint ? `<span class="muted">${hint}</span>` : ""}</label>`;
+  const n = (k, w) => state.points[k] ? `${num(state.points[k].length)} ${w}` : "";
+  const z = map.getZoom();
+  const svcHint = L.services && z < SERVICE_ZOOM ? "zoom in to see" : L.services ? n("services", "in view") : "";
+  const telHint = L.telecom && z < TELECOM_ZOOM ? "zoom in to see" : L.telecom ? n("telecom", "in Türkiye") : "";
+  const lte = state.summary?.lte, grp = state.summary?.cell_groups;
+  const techCount = t => t === "4G" ? (lte ? num(lte.n) : "") : grp?.[TECH[t].layer] ? num(grp[TECH[t].layer].n) : "";
+  const techMark = t => t === "5G" ? `<span class="mk-t mk-5g">5G</span>` : `<span class="mk-t mk-${t.toLowerCase()}"></span>`;
+  const lowTech = ["2G", "3G"].filter(techOn);
+  const stHint = !L.stations ? "" : lowTech.length && z < GROUP_ZOOM ? `${lowTech.join(" / ")}: zoom in` : "";
+  return row("zones", `<span class="sw" style="background:#fff;box-shadow:inset 0 0 0 2px var(--ink)"></span>`, "Recommended expansion zones")
+    + row("stations", `<span class="mk-t mk-4g" style="margin:0 3.5px"></span>`, "Base stations (mobile)", stHint)
+    + (L.stations ? `<div class="svc-key">${Object.keys(TECH).map(t => `<span class="svc-tog tech-tog${state.techHidden.has(t) ? " off" : ""}" data-tech="${t}" title="Click to show / hide">${techMark(t)}${t}${techCount(t) ? ` <span class="muted">${techCount(t)}</span>` : ""}</span>`).join("")}</div>` : "")
+    + (L.stations ? `<div class="svc-key">${OPERATORS.map(o => `<span class="svc-tog op-tog${state.opHidden.has(o) ? " off" : ""}" data-op="${esc(o)}" title="Click to show / hide">${esc(o)}</span>`).join("")}</div>` : "")
+    + row("telecom", `<span class="mk-svc">T</span>`, "Communication towers and telephone exchanges", telHint)
+    + row("services", `<span class="mk-svc">S</span>`, "Schools, health, pharmacies", svcHint)
+    + (L.services ? `<div class="svc-key">${Object.entries(SVC).map(([k, s]) => `<span class="svc-tog${state.svcHidden.has(k) ? " off" : ""}" data-svc="${k}" title="Click to show / hide"><span class="mk-svc">${s.letter}</span>${s.label}</span>`).join("")}</div>` : "")
+    + (reliefForced()
+      ? `<label class="layer-row"><input type="checkbox" checked disabled/><span class="mk-relief"></span><span>Terrain relief (hillshade)</span><span class="muted">always on with Physical</span></label>`
+      : row("relief", `<span class="mk-relief"></span>`, "Terrain relief (hillshade)"))
+    + `<div class="opacity-row" style="margin-top:6px"><span>Hex opacity</span><input type="range" id="hex-opacity" min="10" max="100" step="5" value="${Math.round(100 * state.hexOpacity)}" aria-label="Hex opacity"/><span class="muted" id="hex-opacity-v">${Math.round(100 * state.hexOpacity)}%</span></div>`
+    + `<details class="info"><summary>About these layers</summary><p class="note">Base stations come from crowd-sourced phone measurements (Mozilla Location Service 2014–24 and OpenCelliD): a point is where phones saw the cells, not the antenna, often hundreds of metres off. OpenCelliD is very uneven${cellsGap()}. An empty area means no data, not no mobile network.`
+    + (lte ? ` <b>4G</b> = the cells of one base station (eNodeB); pointing at a station shows a circle: for 4G as wide as its cells' estimates spread (at least 300 m), for 2G / 3G / 5G 300 m. The circle is how uncertain the position is, not the area the station covers (for that, simulate a site from a hex card). ${pct(lte.share_before_2021)} were last seen before 2021, and ${num(lte.dropped)} sites with cells more than ${lte.max_spread_km} km apart are left out.` : "")
+    + (grp?.gsm ? ` <b>2G / 3G</b> = the cells of one operator within about 400 m drawn as one point, from zoom ${GROUP_ZOOM}; ${pct(grp.gsm.share_before_2021)} / ${pct(grp.umts.share_before_2021)} were last seen before 2021 and may be switched off.` : "")
+    + (grp?.nr ? ` <b>5G</b> started in Türkiye on 1 April 2026; only ${num(grp.nr.cells)} 5G cells have been reported to OpenCelliD so far, so this is far from all 5G sites.` : "")
+    + ` <b>4.5G</b> (LTE-Advanced) is how 4G sites combine their frequency bands (carrier aggregation); cell databases do not record it, so it cannot be shown separately.`
+    + ` Towers, exchanges and services come from OpenStreetMap and are only partly mapped (about a third of schools). None of these layers is a coverage map.</p></details>`;
+}
+function cellsGap() {
+  const c = state.summary?.cells;
+  return c && c.people_share_east != null ? `: only ${pct(c.share_east, 1)} of its ${num(c.n)} cells in Türkiye lie east of ${c.east_lon}° E, where ${pct(c.people_share_east)} of people live` : "";
+}
+function bindLayers() {
+  document.querySelectorAll("#layers input[data-layer]").forEach(i => i.onchange = () => {
+    state.layers[i.dataset.layer] = i.checked;
+    saveSettings();
+    if (i.dataset.layer === "relief") setRelief();
+    else if (i.dataset.layer === "zones") redraw();
+    else loadPoints();
+    refreshLayers();
+  });
+  document.querySelectorAll("#layers .svc-tog[data-svc]").forEach(t => t.onclick = () => {
+    const k = t.dataset.svc;
+    state.svcHidden.has(k) ? state.svcHidden.delete(k) : state.svcHidden.add(k);
+    saveSettings(); refreshLayers(); redraw();
+  });
+  document.querySelectorAll("#layers .tech-tog").forEach(t => t.onclick = () => {
+    const k = t.dataset.tech;
+    state.techHidden.has(k) ? state.techHidden.delete(k) : state.techHidden.add(k);
+    saveSettings(); loadPoints();
+  });
+  document.querySelectorAll("#layers .op-tog").forEach(t => t.onclick = () => {
+    const k = t.dataset.op;
+    state.opHidden.has(k) ? state.opHidden.delete(k) : state.opHidden.add(k);
+    saveSettings(); refreshLayers(); redraw();
+  });
+  const op = document.getElementById("hex-opacity");
+  if (op) op.oninput = () => {
+    state.hexOpacity = +op.value / 100; document.getElementById("hex-opacity-v").textContent = op.value + "%";
+    saveSettings(); buildHexLayer(); redraw();
+  };
+}
+function refreshLayers() {
+  const el = document.getElementById("layers");
+  if (el) {
+    const open = el.querySelector("details.info")?.open;      // keep "About these layers" open across refreshes
+    el.innerHTML = layersHtml(); bindLayers();
+    if (open) el.querySelector("details.info").open = true;
+  }
+  renderQuickbar();
+}
+
+// ---------- zones tab -----------------------------------------------------------------------
+function renderZones() {
+  const z = state.summary?.zones || [], el = document.getElementById("tab-zones");
+  if (!z.length) { el.innerHTML = `<div class="empty">No expansion zones – run scripts/select_sites.py</div>`; return; }
+  const maxv = Math.max(...z.map(x => x.risk_weighted_people));
+  el.innerHTML = `<p class="note" style="margin-top:0">Greedy maximal coverage on people × gap score; each zone is a res-6 cell and its neighbours (~270 km²).
+      Bar = gap-weighted people covered (a ranking score). Click a zone to fly there.</p>`
+    + z.map(x => `<div class="zone-item" data-rank="${x.rank}"><span class="rk">${x.rank}</span>
+        <span><b>${esc(x.province)}</b> <span class="muted">· ${big(x.people_in_zone)} people</span></span>
+        <div class="bar-track" title="${num(x.risk_weighted_people)} gap-weighted people"><div class="bar-fill" style="width:${100 * x.risk_weighted_people / maxv}%;background:var(--ink-2)"></div></div></div>`).join("");
+  el.querySelectorAll(".zone-item").forEach(x => x.onclick = () => selectZone(+x.dataset.rank, true));
+}
+
+// ---------- inspector card -------------------------------------------------------------------
+// What was clicked opens in a card on the right of the map (user feedback, Dec 2026, Burak's "zone
+// banner"): chips, title and location in the header; key numbers and details in the body; at the
+// foot one stats PDF (or the A4 report when WeasyPrint is missing) and one Street View button.
+const insp = document.getElementById("insp");
+// ---------- glossary and introduction (user feedback, 3 Dec 2026: terms such as "gap score" are not
+// clear at first sight). ONE set of definitions, used by the "i" popovers next to the terms and by the
+// introduction's term list.
+const GLOSSARY = {
+  hexagon:     ["Hexagon", "The map's unit: Türkiye is split into about 979,000 hexagons of about 0.8 km² each (H3 resolution 8)."],
+  measured:    ["Measured", "A hexagon with at least 5 fixed-broadband speed tests in 2025 (Ookla open data). Its speed is the test-weighted mean download."],
+  unmeasured:  ["Not enough tests", "An inhabited hexagon with fewer than 5 speed tests in 2025. Its speed is unknown, so the model gives it a gap score instead."],
+  served:      ["Served", "Measured, with a mean download speed of at least 10 Mb/s."],
+  underserved: ["Underserved", "Measured, with a mean download speed below 10 Mb/s (the ITU / UN 2030 target)."],
+  gap_score:   ["Gap score", "For hexagons with too few tests: a 0–1 score from a machine-learning model of how likely the place is to be below 10 Mb/s, compared with the other places. It ranks places; it is not a probability."],
+  chance:      ["Chance below 10 Mb/s", "The gap score turned into a probability, learned on hexagons that had too few tests one year and were measured the next. Read it as: the chance this hexagon measures below 10 Mb/s once it gets enough tests."],
+  high:        ["High gap", "The top 10% of unmeasured hexagons by gap score."],     // + the forward check, see glossaryFromSummary
+  medium:      ["Medium gap", "The next 20% of unmeasured hexagons by gap score."],
+  low:         ["Low gap", "The remaining 70% of unmeasured hexagons: a slow connection is least likely here."],
+  sparse:      ["Sparse", "An unmeasured hexagon with 15 people or fewer and under 100 with its neighbours. It keeps a gap score but is not ranked and not in the zones."],
+  gap_weighted:["Gap-weighted people", "People × gap score (1 for a measured slow hexagon, 0 for a measured fast one). A score for ranking areas, not a head count."],
+  reasons:     ["Reasons", "The factors that move this hexagon's gap score most, compared with a typical unmeasured hexagon (SHAP values of the model). Settlement and neighbour lines also show the typical values. They explain the model, not the cause of a slow line; cell positions come from OpenCelliD and are estimates."],
+  zone:        ["Expansion zone", "An area of about 270 km² (seven res-6 cells) chosen to cover the most gap-weighted people; 50 zones, ranked. Treat them as regional priorities, not exact sites."],
+};
+function glossaryFromSummary(s) {      // the check numbers come from the data, not from this file
+  const v = s?.validation, b = v?.bands;
+  if (b?.high != null && b?.low != null)
+    GLOSSARY.high[1] = `The top 10% of unmeasured hexagons by gap score. In the ${v.year} check, ${pct(b.high)} of them really were below 10 Mb/s once measured (low gap: ${pct(b.low)}).`;
+}
+const ti = key => `<span class="ti" data-term="${key}" tabindex="0" role="button" aria-label="What does ${esc(GLOSSARY[key][0])} mean?">i</span>`;
+const glossEl = document.getElementById("gloss");
+function showGloss(el) {
+  const g = GLOSSARY[el.dataset.term];
+  if (!g) return;
+  glossEl.innerHTML = `<b>${esc(g[0])}</b>${esc(g[1])}`; glossEl.hidden = false;
+  const r = el.getBoundingClientRect(), w = glossEl.offsetWidth, h = glossEl.offsetHeight;
+  let x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8), y = r.bottom + 8;
+  if (y + h > innerHeight - 8) y = r.top - h - 8;
+  glossEl.style.left = `${x}px`; glossEl.style.top = `${Math.max(8, y)}px`;
+}
+const hideGloss = () => { glossEl.hidden = true; };
+document.addEventListener("mouseover", e => { const el = e.target.closest?.(".ti"); if (el) showGloss(el); });
+document.addEventListener("mouseout", e => { if (e.target.closest?.(".ti")) hideGloss(); });
+document.addEventListener("focusin", e => { const el = e.target.closest?.(".ti"); el ? showGloss(el) : hideGloss(); });
+// capture phase: a tap on the "i" shows the definition and does NOT toggle the legend row around it
+document.addEventListener("click", e => {
+  const el = e.target.closest?.(".ti");
+  if (el) { e.stopPropagation(); e.preventDefault(); glossEl.hidden ? showGloss(el) : hideGloss(); } else hideGloss();
+}, true);
+document.addEventListener("scroll", hideGloss, true);
+
+const INTRO_KEY = "gapmap.intro.v1";
+const introEl = document.getElementById("intro");
+function introHtml() {
+  const c = state.summary?.categories;
+  const inhabited = c ? Object.values(c).reduce((s, x) => s + x.hexes, 0) : null;
+  const measured = c ? c.served.hexes + c.underserved.hexes : null;
+  const key = (k, text) => `<div class="key">${catSwatch(k)}<span><b>${esc(CAT[k].label)}</b> – ${text}</span></div>`;
+  return `<h3>What the map shows</h3>
+    <p style="margin:0">Türkiye is split into small hexagons of about 0.8 km²${inhabited ? ` (${num(inhabited)} of them have people)` : ""}.
+      ${measured ? `${num(measured)} hexagons` : "Some hexagons"} have enough fixed-broadband speed tests (Ookla 2025) to be <b>measured</b>.
+      For the rest, a model estimates how likely a slow connection is – the <b>gap score</b> – from population, roads,
+      distance to cities, mobile cells, nearby measurements and earlier tests.</p>
+    <h3>Colours</h3>
+    <div class="cols">
+      ${key("underserved", "measured below 10 Mb/s")}${key("served", "measured at 10 Mb/s or more")}
+      ${key("high", "no reliable measurement, top 10% gap score")}${key("medium", "next 20% gap score")}
+      ${key("low", "the other 70%")}${key("sparse", "outline only: ≤ 15 people, not ranked")}
+      <div class="key"><span class="zkey"></span><span><b>Numbered outlines</b> – the 50 expansion zones</span></div>
+      <div class="key"><span class="sw" style="background:linear-gradient(90deg,#ebe3fc,#531d8d)"></span><span><b>Zoomed out</b> – share of gap-weighted people per cell</span></div>
+    </div>
+    <h3>How to use it</h3>
+    <ul>
+      <li><b>Click</b> a hexagon, a zone or a province: a card shows the facts, the main reasons for the score, a one-page <b>Stats PDF</b> and <b>Street View</b>.</li>
+      <li><b>Search</b> any province, district, village, neighbourhood (mahalle), school or coordinates in the panel – add the district to narrow it down ("Fırat Siverek").</li>
+      <li><b>Coverage</b> buttons filter the map (e.g. only high gap); the bar above the map switches the background (satellite, night lights, relief), the hexes and <b>3D</b>.</li>
+      <li>In a hexagon's card, <b>Coverage scenario</b> estimates what one 4G / 5G site there could reach (illustrative, no costs).</li>
+      <li>The small <span class="ti" tabindex="-1" style="cursor:default">i</span> next to a term explains it.</li>
+    </ul>
+    <h3>Terms</h3>
+    <dl>${["measured", "unmeasured", "gap_score", "chance", "high", "sparse", "gap_weighted", "zone"].map(k => `<dt>${esc(GLOSSARY[k][0])}</dt><dd>${esc(GLOSSARY[k][1])}</dd>`).join("")}</dl>`;
+}
+function openIntro() {
+  document.getElementById("intro-body").innerHTML = introHtml();
+  introEl.hidden = false; document.getElementById("intro-close").focus();
+}
+function closeIntro() {
+  introEl.hidden = true; hideGloss();
+  try { localStorage.setItem(INTRO_KEY, "seen"); } catch (e) { /* private mode */ }
+}
+function maybeShowIntro() {           // first visit only; ?intro=1 forces it, ?intro=0 skips it (screenshots)
+  const q = QS.get("intro");
+  let seen = false;
+  try { seen = localStorage.getItem(INTRO_KEY) === "seen"; } catch (e) { /* private mode */ }
+  if (q === "1" || (!seen && q !== "0")) openIntro();
+}
+document.getElementById("intro-close").onclick = closeIntro;
+document.getElementById("help").onclick = openIntro;
+introEl.onclick = e => { if (e.target === introEl) closeIntro(); };
+
+const tile = (v, l, tip = "") => `<div class="tile"${tip ? ` title="${esc(tip)}"` : ""}><div class="v">${v}</div><div class="l">${l}</div></div>`;
+const chipCat = cat => `<span class="chip"><span class="sw" style="${swStyle(cat)}"></span>${esc(CAT[cat].label)}</span>`;
+function openInspector({ key, chips = "", title, sub = "", body, report = null, look = null, primary = null }) {
+  const b = document.getElementById("insp-body"), same = insp.dataset.key === key && !insp.hidden;
+  const scroll = same ? b.scrollTop : 0;                 // re-render of the same selection keeps its place
+  insp.dataset.key = key;
+  document.getElementById("insp-chips").innerHTML = chips;
+  document.getElementById("insp-title").innerHTML = title;
+  document.getElementById("insp-sub").innerHTML = sub;
+  b.innerHTML = body; b.scrollTop = scroll;
+  const pdf = state.summary?.pdf_available;
+  const f = document.getElementById("insp-foot");
+  f.innerHTML = (primary || (report ? (pdf
+      ? `<a class="btn primary" href="${API}${report}.pdf" download title="One-page A4 summary as a PDF">Stats PDF</a>`
+      : `<a class="btn primary" href="${API}${report}" target="_blank" rel="noopener" title="A4 summary; use the browser's Save as PDF">Stats report</a>`) : ""))
+    + (look ? `<button class="btn" id="insp-sv" title="Google Street View: the panorama nearest to ${look.how ? `the point you ${esc(look.how)}` : look.name ? `${esc(look.name)} (the most populous hexagon)` : "the hexagon centre"}, if there is one">Street View</button>` : "");
+  f.hidden = !f.innerHTML;
+  if (look) f.querySelector("#insp-sv").onclick = () => openStreetView(look);
+  insp.hidden = false; document.body.classList.add("insp-open");
+  return { body: b, foot: f };
+}
+function closeInspector() { insp.hidden = true; insp.dataset.key = ""; document.body.classList.remove("insp-open"); }
+document.getElementById("insp-close").onclick = () => { clearSelection(); closeInspector(); };
+const locTxt = (lat, lon) => `${lat.toFixed(4)}° N, ${lon.toFixed(4)}° E`;
+
+// ---------- selection: hex ------------------------------------------------------------------
+function speedScale(kbps) {   // log scale 1 – 1000 Mb/s, 10 Mb/s threshold at one third
+  const pos = v => Math.max(0, Math.min(100, 100 * Math.log10(Math.max(v / 1000, 1)) / 3));
+  return `<div class="scale"><span class="thr" style="left:${pos(10000)}%"></span><span class="mark" style="left:${pos(kbps)}%"></span></div>
+    <div class="scale-labels"><span>1 Mb/s</span><span>10 Mb/s target</span><span>100</span><span>1000 Mb/s</span></div>`;
+}
+
+// at = [lon, lat] of the click (or point / search result) that opened the hex: the Street View
+// point; without it a re-open of the same hex keeps its earlier point
+async function selectHex(h3id, fly = false, emptyClears = false, at = null, how = "clicked") {
+  if (at) state.lookAt = { h3: h3id, lon: at[0], lat: at[1], how };
+  else if (state.lookAt?.h3 !== h3id) state.lookAt = null;
+  const loading = () => openInspector({ key: "hex:" + h3id, title: "Loading…", body: `<div class="empty">Loading…</div>` });
+  if (!emptyClears && insp.dataset.key !== "hex:" + h3id) loading();
+  const r = await fetch(`${API}/api/hex/${h3id}`);
+  if (!r.ok && emptyClears) { clearSelection(); return; }     // 3D click on an empty (uninhabited) spot
+  if (!r.ok) { openInspector({ key: "hex:" + h3id, title: "No data", body: `<div class="empty">No data for this hex (uninhabited or outside Türkiye).</div>` }); return; }
+  const d = await r.json();
+  state.selected = { type: "hex", h3: d.h3, res: 8 }; redraw();
+  if (fly) map.flyTo({ center: [d.lon, d.lat], zoom: Math.max(map.getZoom(), 11) });
+  const measured = d.status === "served" || d.status === "underserved";
+  const place = d.around?.place;
+  const title = place ? `Near ${esc(place.name)} <small>${place.type ? esc(place.type) + ", " : ""}${kmTxt(place.km)}</small>`
+    : esc(d.district || d.province || "Hexagon");
+  const where = d.district ? `<a class="link" id="go-district" title="District overview">${esc(d.district)}</a> · ${esc(d.province || "")}` : esc(d.province || "Unknown province");
+  const sub = `${where}<br><span class="mono">H3 res 8 · ${esc(d.h3)}</span> · ${locTxt(d.lat, d.lon)}`;
+  const chips = chipCat(d.category) + (d.zone_rank ? `<button class="chip" id="go-zone" title="Show the expansion zone">Zone #${d.zone_rank}</button>` : "");
+  const people = tile(num(d.population), "people (WorldPop 2025)"), tests = tile(num(d.fixed_tests), "fixed speed tests in 2025");
+  const chance = tile(d.p_slow_cal != null ? `≈ ${pct(d.p_slow_cal)}` : "–", `chance below 10 Mb/s once measured${ti("chance")}`,
+    "The gap score calibrated on hexes that got measured a year later (2024 → 2025)");
+  let html = `<div class="tiles">`;
+  if (measured) html += tile(`${mbps(d.fixed_download_kbps)} <small>Mb/s</small>`, "measured mean download") + tests + people
+    + tile(d.zone_rank ? "#" + d.zone_rank : "–", "expansion zone");
+  else if (d.status === "sparse") html += people + tests + tile(d.p_underserved.toFixed(2), `gap score (not ranked)${ti("gap_score")}`) + chance;
+  else html += tile(d.p_underserved.toFixed(2), `gap score · top ${Math.max(1, Math.ceil(100 * (1 - d.risk_pct)))}%${ti("gap_score")}`, `Higher than ${pct(d.risk_pct)} of unmeasured hexes`)
+    + chance + people + tests;
+  html += `</div>`;
+  if (measured) {
+    html += `<div class="hero"><div class="sub">${d.status === "underserved" ? "<b>Below</b>" : "At or above"} the 10 Mb/s target: test-weighted mean download from ${num(d.fixed_tests)} Ookla tests in 2025.</div>${speedScale(d.fixed_download_kbps)}</div>`;
+  } else if (d.status === "sparse") {
+    html += `<div class="hero"><div class="sub">At most 15 people here and fewer than 100 together with the 6 neighbouring hexes. Sparse hexes are left out of the gap ranking and the expansion zones; they still count in the population totals.</div>`;
+    if (d.band_check) html += `<div class="sub" style="margin-top:8px">In the ${d.band_check.year} check, <b>${pct(d.band_check.slow_share)}</b> of sparse hexes that got enough tests really were below 10 Mb/s.</div>`;
+    html += d.fixed_tests > 0 ? `<p class="note">${num(d.fixed_tests)} speed test${d.fixed_tests === 1 ? "" : "s"} in 2025, mean ${mbps(d.fixed_download_kbps)} Mb/s.</p></div>` : `</div>`;
+  } else {
+    html += `<div class="hero"><div class="sub"><b>${esc(CAT[d.category].label)}</b> · ${esc(CAT[d.category].long)}. The gap score is higher than ${pct(d.risk_pct)} of unmeasured hexes.</div>`;
+    if (d.band_check) html += `<div class="sub" style="margin-top:8px">In the ${d.band_check.year} check, <b>${pct(d.band_check.slow_share)}</b> of hexes in this band really were below 10 Mb/s.</div>`;
+    if (d.speed_agrees) {
+      const a = d.agree_check;
+      html += `<div class="agree"><b>The speed model agrees:</b> it also predicts below 10 Mb/s here.${a ? ` In the ${a.year} check, ${pct(a.both)} of high-gap hexes where both models agreed were really slow (${a.n_both} hexes), against ${pct(a.band)} of all high-gap hexes.` : ""}</div>`;
+    }
+    const few = d.fixed_tests > 0
+      ? `Only ${num(d.fixed_tests)} speed test${d.fixed_tests === 1 ? "" : "s"} here in 2025 (mean ${mbps(d.fixed_download_kbps)} Mb/s) – too few to count as measured; the model uses them as one input.`
+      : `No speed test here in 2025${d.prior ? "" : " (nor in earlier years)"}, so the model estimates the gap score.`;
+    html += `<p class="note">${few} The gap score ranks hexes; the chance is the same score calibrated on hexes that got measured a year later.</p></div>`;
+  }
+  if (d.prior) {
+    html += `<div class="callout"><b>${d.prior.kbps >= 10000 ? "✓" : "✕"} Earlier measurement (${esc(d.prior.years || "earlier years")}):</b> ${mbps(d.prior.kbps)} Mb/s from ${num(d.prior.tests)} test${d.prior.tests === 1 ? "" : "s"}
+      ${d.prior.tests < 5 ? `<span class="muted">(fewer than 5 tests – indicative only)</span>` : ""}</div>`;
+  }
+  if (d.later && d.later.tests > 0) {
+    const ok = d.later.kbps >= 10000;
+    html += `<div class="callout"><b>${ok ? "✓" : "✕"} ${d.later.year} measurement:</b> ${mbps(d.later.kbps)} Mb/s from ${num(d.later.tests)} test${d.later.tests === 1 ? "" : "s"}
+      ${d.later.tests < 5 ? `<span class="muted">(fewer than 5 tests – indicative only)</span>` : ""}</div>`;
+  }
+  if (d.share_special >= 0.10) {
+    html += `<div class="warn"><b>${pct(d.share_special)} of this hex is ${esc(LANDUSE[d.landuse_class] || "special land use")}</b> (OpenStreetMap).
+      WorldPop can count factory or terminal buildings as homes and connections here are often business lines, so these numbers are less reliable. Expansion zones discount this share.</div>`;
+  }
+  if (d.reasons.length || (d.reasons_down || []).length) {
+    // one scale for both lists: bar = |SHAP| (log-odds) relative to the largest factor of this hex
+    const down = d.reasons_down || [], maxs = Math.max(...[...d.reasons, ...down].map(x => Math.abs(x.shap || 0)), 1e-9);
+    const item = (x, col, sign) => `<div class="reason"><div class="t">${esc(x.text)}</div>${x.ref ? `<div class="ref">${esc(x.ref)}</div>` : ""}
+        <div class="bar-track" title="Contribution to the gap score (log-odds): ${sign}${Math.abs(x.shap || 0).toFixed(2)}"><div class="bar-fill" style="width:${100 * Math.abs(x.shap || 0) / maxs}%;background:${col}"></div></div></div>`;
+    const upHtml = d.reasons.map(x => item(x, "var(--c-medium)", "+")).join(""), downHtml = down.map(x => item(x, "#b4b4b0", "−")).join("");
+    if (d.reasons_shift != null && d.reasons_shift < 0) {
+      // score below a typical unmeasured hex: what keeps it low is the main story
+      html += `<h2>Why the gap score is lower here${ti("reasons")}</h2>` + downHtml;
+      if (upHtml) html += `<h3 class="sub">What raises it</h3>` + upHtml;
+    } else {
+      if (upHtml) html += `<h2>Why the gap score is higher here${ti("reasons")}</h2>` + upHtml;
+      if (downHtml) html += `<h3 class="sub">What lowers it</h3>` + downHtml;
+    }
+    html += `<p class="note">Compared with a typical unmeasured hex (SHAP): bars show how much each factor moves this hex's gap score up or down.</p>`;
+  }
+  if (d.around) html += aroundHtml(d.around);
+  if (d.context.length) {
+    html += `<h2>Compared with all inhabited hexes</h2>` + d.context.map(c => {
+      const far = c.unit === "km";
+      const cap = c.pct == null || (far && c.value < 0.05) ? "" : far ? `farther than ${pct(c.pct)} of inhabited hexes` : `higher than ${pct(c.pct)} of inhabited hexes`;
+      return `<div class="ctx"><span>${esc(c.label)}</span><span class="val">${fmtCtx(c)}</span>
+        <div class="strip" title="${esc(cap)}"><i style="left:${100 * (c.pct ?? 0)}%"></i></div><span class="cap">${esc(cap)}</span></div>`;
+    }).join("") + `<p class="note">Cell positions come from OpenCelliD and are estimates; very large distances can mean a gap in that data.</p>`;
+  }
+  const nb = d.neighbourhood, total = Object.values(nb.counts).reduce((a, b) => a + b, 0);
+  const order = [...CAT_ORDER, "uninhabited"], col = k => k === "uninhabited" ? "background:var(--c-uninh)" : swStyle(k);
+  html += `<h2>Neighbourhood (${total} hexes within ${nb.k} rings)</h2>
+    <div class="stack">${order.filter(k => nb.counts[k]).map(k => `<span style="flex:${nb.counts[k]};${col(k)}" title="${k}: ${nb.counts[k]}"></span>`).join("")}</div>
+    <div class="legend">${order.filter(k => nb.counts[k]).map(k => `<div class="row">${`<span class="sw" style="${col(k)}"></span>`}<span>${esc(k === "uninhabited" ? "Uninhabited" : CAT[k].label)}</span><span class="val">${nb.counts[k]}</span></div>`).join("")}</div>`;
+  html += `<div class="actions"><button class="btn" id="zoom-hex">Zoom to hex</button>${d.zone_rank ? `<button class="btn" id="go-zone2">Show expansion zone #${d.zone_rank}</button>` : ""}</div>
+    ${simSection(d)}`;
+  const { body } = openInspector({ key: "hex:" + d.h3, chips, title, sub, body: html, report: `/report/hex/${d.h3}`, look: lookPoint(d) });
+  body.querySelector("#zoom-hex").onclick = () => map.flyTo({ center: [d.lon, d.lat], zoom: 13 });
+  if (d.district && d.district_key) document.getElementById("go-district").onclick = () => goToDistrict(d.district_key);
+  if (d.zone_rank) for (const id of ["go-zone", "go-zone2"]) document.getElementById(id).onclick = () => selectZone(d.zone_rank, true);
+  bindSim(d);
+}
+
+// ---------- coverage scenario (illustrative; src/gapmap/rf.py) ------------------------------------
+// One new 4G / 4.5G / 5G site at the hex vs adding the layer to a nearby existing 4G site: estimated outdoor
+// signal per inhabited hex. No speeds, no costs. Colours: one-hue orange ordinal ramp (validated
+// with the dataviz validator: weak #f39a5e / fair #cf5512 / good #86340b, adjacent normal-vision ΔE ≥ 17.1, CVD ≥ 14.7; weak is 2.09:1 vs the basemap, so tiers are labelled in the table and tooltip); the gap layer is hidden while a scenario
+// is on the map, so the orange never sits next to the red of measured-slow hexes.
+const SIM = { good: { hex: "#86340b", label: "Good", dbm: "≥ −95" }, fair: { hex: "#cf5512", label: "Fair", dbm: "−105 to −95" },
+              weak: { hex: "#f39a5e", label: "Weak", dbm: "−115 to −105" }, none: { hex: "#9b9b97", label: "No usable signal", dbm: "below −115", outline: true } };
+const SIM_ORDER = ["good", "fair", "weak", "none"];
+const simSw = k => SIM[k].outline ? `<span class="sw" style="background:#fff;box-shadow:inset 0 0 0 1.5px ${SIM[k].hex}"></span>` : swatch(SIM[k].hex);
+function simSection(d) {
+  const sim = state.sim;
+  let h = `<h2>Coverage scenario <span class="muted">(illustrative)</span></h2>`;
+  if (sim && sim.target !== d.h3) {
+    const x = sim.show.hexes.find(o => o.h3 === d.h3);
+    h += `<div class="sim-box">A scenario for a site near ${sim.lat.toFixed(3)}, ${sim.lon.toFixed(3)} is on the map${x ? `: this hex gets a <b>${SIM[x.tier].label.toLowerCase()}</b> signal (${x.rsrp} dBm, line of sight ${x.los ? "clear" : "blocked by terrain"})` : ": this hex is outside its 15 km radius"}.
+      <div class="sim-row"><button class="btn" id="sim-clear">Clear scenario</button></div></div>`;
+  }
+  h += `<p class="note" style="margin-top:4px">What one mobile site at this hex could reach (4G, 4.5G or 5G): estimated outdoor signal at every inhabited hex within 15 km, from the terrain and a standard radio model – compared with adding the same layer to a nearby existing 4G site. Not a speed, not today's coverage.</p>
+    <div class="sim-row"><select id="sim-prof" aria-label="Site type">${Object.entries(state.simProfiles).map(([k, v]) => `<option value="${k}" ${k === state.simProfile ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+      <button class="btn" id="sim-run">Simulate a site here</button></div>
+    <div id="sim-out">${sim && sim.target === d.h3 ? simHtml(sim) : ""}</div>`;
+  return h;
+}
+function bindSim(d) {
+  const run = document.getElementById("sim-run");
+  if (run) run.onclick = () => runSim(d);
+  const prof = document.getElementById("sim-prof");
+  if (prof) prof.onchange = () => { state.simProfile = prof.value; };
+  bindSimOut();
+}
+function bindSimOut() {
+  for (const b of document.querySelectorAll("#sim-clear, #sim-clear2")) b.onclick = () => { state.sim = null; refreshSim(); };
+  for (const b of document.querySelectorAll(".sim-show")) b.onclick = () => showSite(+b.dataset.i);
+}
+function refreshSim() {
+  refreshLegend();
+  if (state.selected?.type === "hex") selectHex(state.selected.h3); else redraw();
+  if (!state.sim) { buildHexLayer(); redraw(); }
+}
+async function runSim(d) {
+  const out = document.getElementById("sim-out");
+  out.innerHTML = `<div class="empty">Computing signal over the terrain…</div>`;
+  try {
+    const r = await fetch(`${API}/api/simulate?lat=${d.lat}&lon=${d.lon}&profile=${state.simProfile}`);
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const j = await r.json();
+    state.simProfiles = j.profiles;
+    state.sim = { ...j, lat: j.new.lat, lon: j.new.lon,
+                  show: { i: -1, lat: j.new.lat, lon: j.new.lon, label: "New site", hexes: j.new.hexes, summary: j.new.summary } };
+    out.innerHTML = simHtml(state.sim); bindSimOut(); refreshLegend(); redraw();
+  } catch (e) { out.innerHTML = `<div class="empty">Scenario failed: ${esc(e.message)}</div>`; }
+}
+async function showSite(i) {          // -1 = the new site, else upgrade option i
+  const sim = state.sim;
+  if (i < 0) sim.show = { i: -1, lat: sim.new.lat, lon: sim.new.lon, label: "New site", hexes: sim.new.hexes, summary: sim.new.summary };
+  else {
+    const u = sim.upgrades[i];
+    const r = await fetch(`${API}/api/coverage?lat=${u.lat}&lon=${u.lon}&profile=${sim.profile}`);
+    if (!r.ok) return;
+    const j = await r.json();
+    sim.show = { i, lat: u.lat, lon: u.lon, label: `Upgrade: ${u.operator} site`, hexes: j.hexes, summary: j.summary };
+  }
+  document.getElementById("sim-out").innerHTML = simHtml(sim); bindSimOut(); redraw();
+}
+function simHtml(sim) {
+  const a = sim.assumptions, rec = sim.recommendation, s = sim.show.summary, t = sim.new.target_row;
+  const gp = v => v < 10 ? v.toFixed(1) : num(v);
+  let h = "";
+  if (rec.action === "upgrade") {
+    const u = rec.site;
+    h += `<div class="sim-box"><b>Upgrade an existing site:</b> with ${esc(a.label)} added, the ${esc(u.operator)} 4G site ${u.dist_km} km away reaches this hex with a ${SIM[u.target_row.tier].label.toLowerCase()} signal and clear line of sight, and ${pct(u.share_of_new)} of the gap-weighted people the new site would reach.</div>`;
+  } else {
+    const n = sim.upgrades.length, reach = sim.upgrades.filter(u => u.reaches_target).length;
+    const why = !n ? `no existing 4G site is mapped within ${a.upgrade.max_km} km`
+      : !reach ? `none of the ${n} nearest existing 4G sites reaches this hex with a usable signal and clear line of sight (within ${a.upgrade.target_max_km} km)`
+      : `the existing sites that reach this hex cover less than ${pct(a.upgrade.share_of_new)} of the new site's gap-weighted people`;
+    h += `<div class="sim-box"><b>A new site here</b> – ${why}.</div>`;
+  }
+  if (a.note) h += `<p class="note" style="margin-top:6px"><b>${esc(a.label)}.</b> ${esc(a.note)}</p>`;
+  if (t) h += `<p class="note" style="margin-top:6px">This hex with a new site: ${t.rsrp_dbm} dBm (${SIM[t.tier].label.toLowerCase()}), ${t.los_clear ? "line of sight clear" : `terrain ${num(t.obstruction_m)} m above the radio line`}.</p>`;
+  h += `<table class="sim"><tr><th>${esc(sim.show.label)}: signal</th><th>Hexes</th><th>People</th><th title="People × gap score (1 measured slow, 0 measured fast)">Gap-weighted</th><th>High gap</th></tr>`
+    + SIM_ORDER.map(k => `<tr><td>${simSw(k)}${SIM[k].label}<small>${SIM[k].dbm} dBm</small></td><td>${num(s[k].hexes)}</td><td>${num(s[k].people)}</td><td>${gp(s[k].gap_people)}</td><td>${num(s[k].high_gap_hexes)}</td></tr>`).join("")
+    + `<tr class="usable"><td>Usable (good + fair)</td><td>${num(s.usable.hexes)}</td><td>${num(s.usable.people)}</td><td>${gp(s.usable.gap_people)}</td><td>${num(s.usable.high_gap_hexes)}</td></tr>`
+    + (s.ca ? `<tr><td title="Both carriers (${a.carriers.map(c => c.freq_mhz + " MHz").join(" + ")}) arrive with a usable signal">Aggregation possible<small>all carriers usable</small></td><td>${num(s.ca.hexes)}</td><td>${num(s.ca.people)}</td><td>${gp(s.ca.gap_people)}</td><td>${num(s.ca.high_gap_hexes)}</td></tr>` : "")
+    + `</table>`;
+  const bh = sim.backhaul;
+  if (bh) {
+    const b = bh.best, kind = x => esc(x.label);
+    h += `<h2>Backhaul</h2><p class="note" style="margin-top:0">` + ({
+      fibre: () => `${kind(b)} ${b.dist_km} km away: a fibre tie-in looks possible (OSM maps only 57 exchanges in Türkiye).`,
+      microwave: () => `Clear microwave line of sight (${pct(a.backhaul.clearance)} of the first Fresnel zone, ${a.backhaul.freq_ghz} GHz, antennas ${a.mast_m} m high at both ends) to ${kind(b)} ${b.dist_km} km away; ${bh.n_clear} of ${bh.n_candidates} sites / towers within ${a.backhaul.max_km} km are clear.`,
+      blocked: () => `No clear microwave path to any of the ${bh.n_candidates} sites / towers within ${a.backhaul.max_km} km; best: ${kind(b)} ${b.dist_km} km away, terrain ${num(b.obstruction_m)} m above the line. A relay tower or satellite backhaul would be needed.`,
+      none: () => `No existing 4G site or tower is mapped within ${a.backhaul.max_km} km.`,
+    }[bh.type])() + ` ${rec.action === "upgrade" ? "Checked from the existing site." : "Checked from the new site."}</p>`;
+  }
+  if (sim.upgrades.length) {
+    h += `<h2>Existing 4G sites nearby <span class="muted">(upgrade options)</span></h2>`
+      + sim.upgrades.map((u, i) => `<div class="up-item"><span><b>${esc(u.operator)}</b> · ${u.dist_km} km${u.year ? ` · last seen ${u.year}` : ""}</span>
+          <button class="btn sim-show" data-i="${i}">${sim.show.i === i ? "Shown" : "Show"}</button>
+          <span class="muted">${u.reaches_target ? "reaches this hex" : "does not reach this hex well"} · ${gp(u.summary.usable.gap_people)} gap-weighted people with a usable signal${u.share_of_new != null ? ` (${pct(u.share_of_new)} of new)` : ""}</span></div>`).join("");
+  }
+  h += `<div class="sim-row">${sim.show.i >= 0 ? `<button class="btn sim-show" data-i="-1">Show new site</button>` : ""}<button class="btn" id="sim-clear2">Clear scenario</button></div>
+    <p class="note">Illustrative mobile coverage scenario; tower positions are estimates. Assumptions: ${esc(a.label)}, ${a.carriers.length ? a.carriers.map(c => `${c.freq_mhz} MHz ${c.bandwidth_mhz} MHz wide`).join(" + ") : `${a.bandwidth_mhz} MHz wide`}, EIRP ${a.eirp_dbm} dBm${a.model === "tr38901" ? " (assumed massive-MIMO beam gain, as if the beam pointed at every hex)" : ""}, antenna ${a.mast_m} m high, phone ${a.rx_height_m} m outdoors, ${a.margin_db} dB margin; one antenna for all directions, no interference, no buildings or indoor loss. Model: ${a.model === "tr38901"
+      ? "3GPP TR 38.901 (RMa in open land, UMa in towns and cities, LOS / NLOS weighted by its LOS probability; in open land it is clearly more cautious than the Hata formula used for the low bands, so compare 3.5 GHz with them only roughly)"
+      : "Okumura-Hata / COST-231 Hata"} and one knife edge (ITU-R P.526) over the Copernicus DEM (90 m). Bands are rule-of-thumb LTE / 5G signal levels (RSRP / SS-RSRP), not speeds. Existing 4G sites are Mozilla Location Service + OpenCelliD position estimates, many last seen before 2021; no open data on 5G sites exists.${state.view3d ? " The scenario is drawn in the 2D view only." : ""}</p>`;
+  return h;
+}
+
+// ---------- clearing the selection ----------------------------------------------------------
+// A click on an empty part of the map (no hex, zone or point under it; in 3D: an uninhabited hex)
+// or Escape clears the selection and the search pin and closes the inspector card (user feedback,
+// Dec 2026: the selection used to stay until something else was clicked). A coverage scenario
+// stays, and so does the card that holds its controls (its × closes it).
+function clearSelection() {
+  if (!state.selected && !state.pin && insp.hidden) return;
+  state.selected = null; state.pin = null; state.lookAt = null;
+  document.querySelectorAll(".zone-item.on").forEach(x => x.classList.remove("on"));
+  if (!state.sim) closeInspector();
+  redraw();
+}
+
+// ---------- selection: coarse cell & zone ---------------------------------------------------
+function selectCoarse(o, res) {
+  state.selected = { type: "hex", h3: o.h3, res }; redraw();
+  const [lat, lon] = h3.cellToLatLng(o.h3);
+  const { foot } = openInspector({ key: "cell:" + o.h3, chips: `<span class="chip">Summary cell</span><span class="chip">H3 res ${res}</span>`,
+    title: "Area overview", sub: `${locTxt(lat, lon)} · sums the res-8 hexes inside`,
+    body: `<div class="tiles">${tile(pct(o.risk_share), `gap-weighted share of people${ti("gap_weighted")}`)}${tile(num(o.people), "people in this cell")}
+        ${tile(big(o.unmeasured_people), "people unmeasured")}${tile(big(o.high_risk_people), "people in high-gap hexes")}</div>
+      <p class="note">${num(o.underserved_hexes)} hex${o.underserved_hexes === 1 ? " was" : "es were"} measured below 10 Mb/s here. Zoom in to click single hexes and see their reasons, stats PDF and Street View.</p>`,
+    primary: `<button class="btn primary" id="insp-zoom">Zoom in to single hexes</button>` });
+  foot.querySelector("#insp-zoom").onclick = () => map.flyTo({ center: [lon, lat], zoom: 9.6 });
+}
+
+function selectZone(rank, fly = false) {
+  const f = state.zones?.features.find(x => x.properties.rank === rank);
+  if (!f) return;
+  const p = f.properties;
+  state.selected = { type: "zone", rank }; redraw();
+  if (fly) map.flyTo({ center: [p.lon, p.lat], zoom: 9.3 });
+  const look = p.look ? { ...p.look, how: null } : { lat: p.lat, lon: p.lon };
+  const { body } = openInspector({ key: "zone:" + rank,
+    chips: `<span class="chip">Expansion zone</span><span class="chip">Rank ${p.rank} of ${state.zones.features.length}</span>`,
+    title: `Zone #${p.rank} <small>${esc(p.province)}</small>`,
+    sub: `A res-6 cell and its neighbours (~270 km²)${p.look?.name ? ` · most people near ${esc(p.look.name)}` : ""}<br>${locTxt(p.lat, p.lon)}`,
+    body: `<div class="tiles">${tile(num(p.risk_weighted_people), `gap-weighted people (ranking score)${ti("gap_weighted")}`, "People × gap score; industrial / airport / military land discounted")}
+        ${tile(big(p.people_in_zone), "people in the zone")}${tile(big(p.unmeasured_people_in_zone), "in unmeasured hexes")}
+        ${tile(num(p.underserved_hexes_in_zone), "hexes measured below 10 Mb/s")}</div>
+      ${p.special_landuse_hexes_in_zone ? `<div class="warn">${p.special_landuse_hexes_in_zone} ${p.special_landuse_hexes_in_zone === 1 ? "hex in this zone is" : "hexes in this zone are"} at least half industrial / airport / military land; their people are discounted.</div>` : ""}
+      <p class="note">Zones are chosen by greedy maximal coverage (≥ 63% of the optimum). Treat them as regional priorities: single-hex rankings move between model versions, provinces stay stable.
+        The stats PDF is the two-page “Why this zone?” report${state.summary?.pdf_available ? ` (<a href="${API}/report/zone/${p.rank}" target="_blank" rel="noopener">open it as a web page</a>)` : ""}.</p>
+      <div class="actions"><button class="btn" id="zfly">Fly to zone</button></div>`,
+    report: `/report/zone/${p.rank}`, look });
+  body.querySelector("#zfly").onclick = () => map.flyTo({ center: [p.lon, p.lat], zoom: 9.3 });
+  document.querySelectorAll(".zone-item").forEach(x => x.classList.toggle("on", +x.dataset.rank === rank));
+}
+
+// province or district overview (same numbers; a district shows its province as a link)
+function showArea(p, kind) {
+  const [x0, y0, x1, y1] = p.bbox;
+  map.fitBounds([[x0, y0], [x1, y1]], { padding: 40, maxZoom: kind === "District" ? 11 : 9 });
+  state.selected = p.outline ? { type: "area", feature: { type: "Feature", geometry: p.outline, properties: {} } } : null;
+  redraw();
+  const third = kind === "Province" ? tile(p.zones, "expansion zones") : tile(num(p.underserved_hexes), "hexes measured below 10 Mb/s");
+  const report = kind === "Province" ? `/report/province/${encodeURIComponent(p.name)}`
+    : `/report/district/${p.key.split("/").map(encodeURIComponent).join("/")}`;
+  const { body } = openInspector({ key: "area:" + kind + ":" + (p.key || p.name),
+    chips: `<span class="chip">${kind}</span>`,
+    title: `${esc(p.name)}${kind === "District" ? ` <small>${esc(p.province)}</small>` : ""}`,
+    sub: `${num(p.people)} people in inhabited hexes${kind === "District" ? ` · <a class="link" id="go-prov">${esc(p.province)} province</a>` : ""}`,
+    body: `<div class="tiles">${tile(pct(p.risk_share, 1), `gap-weighted share of people${ti("gap_weighted")}`)}${tile(big(p.unmeasured_people), "people unmeasured")}
+        ${tile(big(p.high_risk_people), "people in high-gap hexes")}${third}</div>
+      <p class="note">${kind === "Province" ? `${num(p.underserved_hexes)} ${p.underserved_hexes === 1 ? "hex was" : "hexes were"} measured below 10 Mb/s in 2025. ` : ""}The outline follows the res-8 hexes of the ${kind === "Province" ? "province" : "district"} (boundaries: geoBoundaries ${kind === "Province" ? "ADM1" : "ADM2"}, from OpenStreetMap). Zoom in and click hexes for details.
+        The stats PDF has a map, the people by status${kind === "Province" ? ", the districts" : ""}, the expansion zones and the unmeasured hexes with the largest gap.</p>`,
+    report, look: p.look ? { ...p.look, how: null } : null });
+  const gp = body.ownerDocument.getElementById("go-prov");
+  if (gp) gp.onclick = () => goToProvince(p.province);
+}
+async function goToProvince(name) {
+  const p = state.summary?.provinces.find(x => x.name.toLocaleLowerCase("tr") === String(name).trim().toLocaleLowerCase("tr"));
+  if (!p) return;
+  const r = await fetch(`${API}/api/province/${encodeURIComponent(p.name)}`);
+  showArea(r.ok ? await r.json() : p, "Province");
+}
+async function goToDistrict(key) {
+  const r = await fetch(`${API}/api/district/${key}`);
+  if (r.ok) showArea(await r.json(), "District");
+}
+
+// ---------- search (offline: /api/search, src/gapmap/search.py) ------------------------------
+const qEl = document.getElementById("q"), resEl = document.getElementById("results");
+let searchTimer = null, searchCtrl = null, hits = [], hitOn = -1;
+// people shown next to these results (provinces / districts: total; places: their own hex)
+const PLACE_TYPES = new Set(["province", "district", "city", "town", "village", "hamlet"]);
+function renderHits(q) {
+  resEl.hidden = !q;
+  if (!q) return;
+  resEl.innerHTML = hits.length ? hits.map((h, i) => `<div class="res${i === hitOn ? " on" : ""}" role="option" data-i="${i}">
+      <span>${esc(h.name)}</span><span class="s">${esc(h.sub)}</span>${h.people != null && PLACE_TYPES.has(h.type) ? `<span class="p">${big(h.people)} people</span>` : ""}</div>`).join("")
+    : `<div class="none">No match. Try another spelling, add the district ("Fırat Siverek"), or "lat, lon".</div>`;
+  resEl.querySelectorAll(".res").forEach(x => x.onmousedown = e => { e.preventDefault(); pick(hits[+x.dataset.i]); });
+}
+async function runSearch() {
+  const q = qEl.value.trim();
+  if (q.length < 2) { hits = []; renderHits(""); return; }
+  if (searchCtrl) searchCtrl.abort();
+  searchCtrl = new AbortController();
+  try {
+    const r = await fetch(`${API}/api/search?q=${encodeURIComponent(q)}`, { signal: searchCtrl.signal });
+    hits = (await r.json()).items || []; hitOn = hits.length ? 0 : -1; renderHits(q);
+  } catch (e) { if (e.name !== "AbortError") { hits = []; renderHits(q); } }
+}
+function pick(h) {
+  if (!h) return;
+  resEl.hidden = true; qEl.value = h.name; qEl.blur();
+  if (h.type === "province") return goToProvince(h.key);
+  if (h.type === "district") return goToDistrict(h.key);
+  // a place, a service, coordinates or an H3 id: pin it and open the res-8 hex under it
+  state.pin = { lon: h.lon, lat: h.lat, name: h.name };
+  map.flyTo({ center: [h.lon, h.lat], zoom: h.type === "city" ? 11 : 12.5 });
+  const cell = h.type === "hex" && h3.getResolution(h.key) !== 8 ? h3.latLngToCell(h.lat, h.lon, 8)
+    : h.type === "hex" ? h.key : h3.latLngToCell(h.lat, h.lon, 8);
+  selectHex(cell, false, false, [h.lon, h.lat], "searched for");
+}
+qEl.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 150); });
+qEl.addEventListener("keydown", e => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!hits.length) return;
+    e.preventDefault(); hitOn = (hitOn + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length; renderHits(qEl.value.trim());
+  } else if (e.key === "Enter") { e.preventDefault(); pick(hits[Math.max(hitOn, 0)]); }
+  else if (e.key === "Escape") { resEl.hidden = true; }
+});
+qEl.addEventListener("blur", () => setTimeout(() => { resEl.hidden = true; }, 100));
+qEl.addEventListener("focus", () => { if (qEl.value.trim().length >= 2 && hits.length) renderHits(qEl.value.trim()); });
+
+// ---------- map -----------------------------------------------------------------------------
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+  // maxZoom 18: Esri imagery shows single houses and trees there (zoom 19 has no tiles in villages)
+  center: [35.2, 39.0], zoom: 5.3, minZoom: 4, maxZoom: 18, hash: true,   // URL #zoom/lat/lon = shareable view
+  attributionControl: { customAttribution: "Speedtest® by Ookla® open data · WorldPop · OpenCelliD · © CARTO" },
+});
+const tipEl = document.getElementById("tip");
+function hideTip() { tipEl.hidden = true; }
+function showTip(info) {             // deck onHover: info.x / info.y are relative to the map canvas
+  const t = info && info.picked !== false && info.object ? tooltip(info) : null;
+  if (!t) { hideTip(); return; }
+  tipEl.innerHTML = t.html; tipEl.hidden = false;
+  const r = map.getCanvasContainer().getBoundingClientRect();
+  const w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+  let x = r.left + info.x + 14, y = r.top + info.y + 14;
+  if (x + w > innerWidth - 8) x = r.left + info.x - w - 14;          // flip at the right / bottom edge
+  if (y + h > innerHeight - 8) y = r.top + info.y - h - 14;
+  tipEl.style.left = `${Math.max(8, x)}px`; tipEl.style.top = `${Math.max(8, y)}px`;
+}
+// Point layers are a few pixels wide: zoomed out the pointer had to hit the dot exactly, and 3 px
+// off the hex below won (user feedback, Dec 2026). A point within SNAP_PX of the pointer now wins.
+const SNAP_PX = 6, STATION_IDS = ["st-2g", "st-3g", "lte-site", "st-5g"];
+const SNAP_IDS = [...STATION_IDS, "telecom", "services"];
+function snapToPoint(info) {
+  if (!info || state.view3d || info.x < 0 || (info.object && SNAP_IDS.includes(info.layer?.id))) return info;
+  if (!(state.layers.stations || state.layers.telecom || state.layers.services)) return info;
+  let p = null;
+  try { p = overlay.pickObject({ x: info.x, y: info.y, radius: SNAP_PX, layerIds: SNAP_IDS }); } catch (e) { p = null; }
+  return p && p.object ? { ...p, x: info.x, y: info.y } : info;
+}
+// the station under the pointer gets a marker and its approximate-area circle
+function setStationHover(info) {
+  const o = info && info.object && STATION_IDS.includes(info.layer?.id) ? info.object : null;
+  if (o !== state.stHover) { state.stHover = o; state.stHoverLayer = o ? info.layer.id : null; redraw(); }
+}
+const overlay = new deck.MapboxOverlay({ interleaved: true, layers: [],
+  onHover: info => { const i = snapToPoint(info); setStationHover(i); showTip(i); },
+  // 2D: a click with nothing picked (no hex, zone or point) clears the selection; 3D has its own handler
+  onClick: info => { if (!info.object && !state.view3d && !rasterHexes()) clearSelection(); } });
+map.addControl(overlay);
+map.on("movestart", hideTip);
+map.getCanvasContainer().addEventListener("mouseleave", () => { hideTip(); setStationHover(null); });
+map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), "bottom-right");   // the inspector card is top right
+map.on("style.load", () => {
+  state.basemapIds = new Set(map.getStyle().layers.map(l => l.id));      // before our own layers
+  const symbols = map.getStyle().layers.filter(l => l.type === "symbol");
+  state.labelLayerId = (symbols[0] || {}).id;
+  // place-name labels proper: the first symbol layer after the last road / building / boundary
+  // layer. The selection outline goes there (above the streets, below the names); under
+  // labelLayerId the streets were drawn over it and cut it into dashes at city zoom.
+  const all = map.getStyle().layers, lastLine = all.findLastIndex(l => l.type !== "symbol");
+  state.nameLayerId = (all.slice(lastLine + 1).find(l => l.type === "symbol") || symbols[0] || {}).id;
+  // basemap labels sit above the data: darker text and a stronger white halo keep them readable
+  // over dark hexes at every zoom (Positron's default labels are light grey with a thin halo)
+  for (const l of symbols) {
+    try {
+      map.setPaintProperty(l.id, "text-color", /place|country|state/.test(l.id) ? "#1f1f1f" : "#3a3a3a");
+      map.setPaintProperty(l.id, "text-halo-color", "rgba(255,255,255,0.95)");
+      map.setPaintProperty(l.id, "text-halo-width", /place|country|state/.test(l.id) ? 2 : 1.5);
+    } catch (e) { /* layer without text */ }
+  }
+  // Terrain relief: hillshade from the open AWS Terrain Tiles (USGS SRTM / GMTED2010 for Türkiye),
+  // below water, roads and the hexes. (3D terrain: see "3D terrain view" below.)
+  map.addSource("dem", { type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 12,
+    tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+    attribution: "Terrain: Mapzen Terrain Tiles · SRTM, GMTED2010 courtesy of the U.S. Geological Survey" });
+  const below = map.getLayer("waterway") ? "waterway" : state.labelLayerId;
+  map.addLayer({ id: "relief", type: "hillshade", source: "dem", layout: { visibility: "none" },
+    paint: { "hillshade-exaggeration": 0.35, "hillshade-shadow-color": "#6f6f6b", "hillshade-highlight-color": "#ffffff" } }, below);
+  // Backgrounds: rasters over the basemap's land and water fills, below roads, hexes and labels.
+  // Satellite = Esri World Imagery with an ArcGIS Location Platform key (ESRI_API_KEY in .env),
+  // else the keyless EOxCloudless Sentinel-2 mosaic 2025 (10 m) – /api/imagery decides
+  // (src/gapmap/imagery.py). The browser fetches the tiles directly: Esri's terms allow no proxy.
+  // Night lights = VIIRS tiles rendered by the API from the local raster (src/gapmap/tiles.py),
+  // only inside Türkiye's bounding box.
+  const bgBelow = map.getLayer("aeroway-runway") ? "aeroway-runway" : state.labelLayerId;
+  // physical map: elevation colours under the relief shading and the basemap's water (sea and
+  // lakes keep their outlines; their colour turns atlas blue in setBackground)
+  map.addSource("physical", { type: "raster", tileSize: 256, maxzoom: 12, tiles: ["physical://{z}/{x}/{y}.png"],
+    attribution: "Terrain: Mapzen Terrain Tiles · SRTM, GMTED2010 courtesy of the U.S. Geological Survey" });
+  map.addLayer({ id: "physical", type: "raster", source: "physical", layout: { visibility: "none" } },
+    map.getLayer("relief") ? "relief" : bgBelow);
+  imageryReady.then(src => {
+    if (!src || map.getSource("satellite")) return;
+    map.addSource("satellite", { type: "raster", tileSize: src.tileSize, maxzoom: src.maxzoom, tiles: src.tiles,
+      attribution: src.attribution });
+    map.addLayer({ id: "satellite", type: "raster", source: "satellite", layout: { visibility: "none" } },
+      map.getLayer(bgBelow) ? bgBelow : undefined);
+    setBackground();
+    refreshLayers();
+  });
+  // tiles to zoom 11 (smooth from zoom 10, src/gapmap/tiles.py), MapLibre scales them up smoothly
+  // beyond; before: maxzoom 9 + nearest resampling = hard ~460 m squares when zoomed in
+  map.addSource("night", { type: "raster", tileSize: 256, maxzoom: 11, bounds: [25.49, 35.70, 45.0, 42.21],
+    tiles: [`${API}/api/tiles/nightlights/{z}/{x}/{y}.png`],
+    attribution: "Night lights: VIIRS VNL, Earth Observation Group, Payne Institute for Public Policy" });
+  map.addLayer({ id: "night", type: "raster", source: "night", layout: { visibility: "none" },
+    paint: { "raster-resampling": "linear" } }, bgBelow);
+  // res-8 hexes as raster tiles: the 2D country view with a coverage filter (dots, emph=1)
+  state.hexTileUrl = hexTileUrl();
+  map.addSource("hex3d", { type: "raster", tileSize: 256, minzoom: 5, maxzoom: 14, bounds: [25.49, 35.70, 45.0, 42.21],
+    tiles: [state.hexTileUrl] });
+  map.addLayer({ id: "hex3d", type: "raster", source: "hex3d", layout: { visibility: "none" },
+    paint: { "raster-fade-duration": 0, "raster-opacity": state.hexOpacity } }, state.labelLayerId);
+  setRelief();
+  setBackground();
+  // The hexes can arrive before this style: they were then drawn without a place in the layer order
+  // (above the place names), and a saved coverage filter had no dots layer to show. Draw again.
+  if (state.view3d) set3d(true); else redraw();
+});
+
+// ---------- 3D view (CesiumJS) ---------------------------------------------------------------
+// User feedback (Dec 2026): MapLibre's terrain mode looked like a tilted map, not 3D. The 3D button
+// now lays a CesiumJS globe over the map at the same place: Cesium World Terrain (Cesium ion,
+// CESIUM_ION_TOKEN in .env via /api/earth), the background as imagery and the
+// res-8 hexes as the server's raster tiles draped on the ground. Panel, filters, zones, selection and
+// the card stay; the camera cannot zoom out to the whole globe. Cesium (~4 MB) loads only on the first
+// switch to 3D. No 3D buildings: Cesium OSM Buildings take their height from OSM tags, which almost no
+// building in Türkiye has (1% of 333 in central Trabzon, 16% of 192 in Kadıköy had building:levels), so
+// nearly all were the same estimated 3-15 m boxes (user, Dec 2026: "not realistic" -> removed). Map moves made by the app (search, zone list, province focus) are instant in 3D and
+// the globe flies there; moving the globe moves the hidden map (URL hash, zoom hints).
+const hexTileUrl = () => `${API}/api/tiles/hexes/{z}/{x}/{y}.png?hide=${[...state.hidden].sort().join(",")}`
+  + (outlineMode() ? "&style=outline" : "") + (rasterHexes() ? "&emph=1" : "");
+const CESIUM_BASE = "https://cesium.com/downloads/cesiumjs/releases/1.148/Build/Cesium/";
+const globeEl = document.getElementById("globe3d");
+const G = { viewer: null, loading: null, cfg: null, baseKey: null, base: [], hex: null, hexUrl: null,
+            zones: null, zonesBuilt: false, sel: null, selObj: undefined, pinObj: undefined, following: false };
+const EARTH_M = 40075016.686;
+// web-map zoom (512 px tiles) <-> distance of the camera from the ground it looks at (60° view)
+const camDist = (lat, z) => EARTH_M * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z) * (globeEl.clientHeight || 800) * 0.866;
+const camZoom = (lat, d) => Math.log2(EARTH_M * Math.cos(lat * Math.PI / 180) * (globeEl.clientHeight || 800) * 0.866 / (512 * Math.max(d, 1)));
+const GLOBE_MAX_DIST = 900e3;            // never zoomed out to the whole globe (user feedback, Dec 2026)
+
+function loadCesium() {
+  if (window.Cesium) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = CESIUM_BASE + "Widgets/widgets.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script"); js.src = CESIUM_BASE + "Cesium.js";
+    js.onload = resolve; js.onerror = () => reject(new Error("CesiumJS could not be loaded"));
+    document.head.appendChild(js);
+  });
+}
+function ensureGlobe() {
+  if (!G.loading) G.loading = (async () => {
+    await loadCesium();
+    const cfg = G.cfg = await fetch(`${API}/api/earth`).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+    if (cfg.ion_token) Cesium.Ion.defaultAccessToken = cfg.ion_token;
+    let terrainProvider = new Cesium.EllipsoidTerrainProvider();
+    if (cfg.ion_token) {
+      try { terrainProvider = await Cesium.createWorldTerrainAsync({ requestVertexNormals: true }); }
+      catch (e) { showStatus(`3D terrain did not load (${e.message || e}): flat ground`); }
+    }
+    // baseLayer false: the backgrounds are added in syncGlobe (the restricted ion token has no access
+    // to ion's default imagery, and the ion geocoder is off for the same reason)
+    const v = new Cesium.Viewer(globeEl, { baseLayer: false, terrainProvider, baseLayerPicker: false, geocoder: false,
+      homeButton: false, sceneModePicker: false, navigationHelpButton: false, animation: false, timeline: false,
+      fullscreenButton: false, infoBox: false, selectionIndicator: false,
+      requestRenderMode: true, maximumRenderTimeChange: Infinity });      // draw only when something changes
+    v.scene.globe.depthTestAgainstTerrain = true;          // clicks hit the ground, not the ellipsoid
+    v.scene.globe.maximumScreenSpaceError = 1.5;           // a little sharper terrain and imagery
+    // shading follows the sun at the clock's time: a FIXED morning sun (about 38° high, from the
+    // east-south-east), not the real time (at dusk the ground turned dark;
+    // a high noon sun left the draped hexes looking flat)
+    v.clock.currentTime = Cesium.JulianDate.fromIso8601("2026-09-22T07:00:00Z");   // 10:00 in Türkiye; lower = darker shadows that change the hex colours
+    v.clock.shouldAnimate = false;
+    const ctl = v.scene.screenSpaceCameraController;
+    ctl.minimumZoomDistance = 80; ctl.maximumZoomDistance = GLOBE_MAX_DIST;
+    G.zones = new Cesium.CustomDataSource("zones"); G.sel = new Cesium.CustomDataSource("selection");
+    v.dataSources.add(G.zones); v.dataSources.add(G.sel);
+    new Cesium.ScreenSpaceEventHandler(v.scene.canvas).setInputAction(e => globeClick(e.position), Cesium.ScreenSpaceEventType.LEFT_CLICK);
+    v.camera.moveEnd.addEventListener(mapFollowsGlobe);
+    v.camera.moveEnd.addEventListener(() => updateLabels());
+    // clamped labels get their ground height once the terrain under them loads: tidy up again then
+    // (and the first look may come before the terrain under the view centre: villages need it)
+    v.scene.globe.tileLoadProgressEvent.addEventListener(n => {
+      if (n === 0 && G.labels) { clearTimeout(G.labelTimer); G.labelTimer = setTimeout(updateLabels, 250); }
+    });
+    // the credits wrap in narrower windows: the map key stands on top of them (--credit-h in the CSS)
+    new ResizeObserver(() => document.body.style.setProperty("--credit-h", `${v.bottomContainer.offsetHeight}px`)).observe(v.bottomContainer);
+    G.viewer = v;
+    return v;
+  })();
+  return G.loading;
+}
+// the point on the ground (or on a building) under a screen position
+function groundAt(px) {
+  const sc = G.viewer.scene;
+  let p = sc.pickPositionSupported ? sc.pickPosition(px) : undefined;
+  if (!p) p = sc.globe.pick(G.viewer.camera.getPickRay(px), sc);
+  if (!p) return null;
+  const c = Cesium.Cartographic.fromCartesian(p);
+  return { lat: Cesium.Math.toDegrees(c.latitude), lon: Cesium.Math.toDegrees(c.longitude), pos: p };
+}
+// a click opens the zone whose outline / number is under the pointer, else the res-8 hex there
+function globeClick(px) {
+  const picked = G.viewer.scene.pick(px);
+  const rank = picked?.id?.properties?.rank?.getValue?.();
+  if (rank != null) { selectZone(rank); return; }
+  const g = groundAt(px);
+  if (!g) { clearSelection(); return; }
+  selectHex(h3.latLngToCell(g.lat, g.lon, 8), false, true, [g.lon, g.lat]);     // uninhabited -> clear
+}
+async function globeFlyTo(lon, lat, z, bearing = 0, duration = 1.2) {
+  const v = G.viewer;
+  let hgt = 0;
+  try {
+    const [c] = await Cesium.sampleTerrainMostDetailed(v.terrainProvider, [Cesium.Cartographic.fromDegrees(lon, lat)]);
+    hgt = c.height || 0;
+  } catch (e) { /* flat ground or terrain not reachable: sea level */ }
+  const pitch = z >= 8 ? -40 : -65;                       // tilted close up, steeper when far out
+  const range = Math.min(GLOBE_MAX_DIST, camDist(lat, z) * (z >= 8 ? 1.15 : 1));
+  v.camera.flyToBoundingSphere(new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(lon, lat, hgt), 0),
+    { offset: new Cesium.HeadingPitchRange(Cesium.Math.toRadians(bearing), Cesium.Math.toRadians(pitch), range), duration });
+}
+// the hidden 2D map follows the globe camera: URL hash, zoom-dependent hints, the view on leaving 3D
+function mapFollowsGlobe() { if (state.view3d && G.viewer) mapToGlobe(); }
+function mapToGlobe() {
+  const v = G.viewer, cv = v.scene.canvas;
+  const g = groundAt(new Cesium.Cartesian2(cv.clientWidth / 2, cv.clientHeight / 2));
+  let lat, lon, z;
+  if (g) { lat = g.lat; lon = g.lon; z = camZoom(lat, Cesium.Cartesian3.distance(v.camera.positionWC, g.pos)); }
+  else {
+    const c = v.camera.positionCartographic;
+    lat = Cesium.Math.toDegrees(c.latitude); lon = Cesium.Math.toDegrees(c.longitude); z = camZoom(lat, c.height);
+  }
+  if (![lat, lon, z].every(Number.isFinite)) return;
+  G.following = true;
+  try { map.jumpTo({ center: [lon, lat], zoom: Math.max(4, Math.min(18, z)), bearing: Cesium.Math.toDegrees(v.camera.heading) }); }
+  finally { G.following = false; }
+}
+// map moves made by the app while in 3D: instant on the hidden map, then the globe flies there
+for (const fn of ["flyTo", "easeTo", "fitBounds"]) {
+  const orig = map[fn].bind(map);
+  map[fn] = (a, b) => !state.view3d ? orig(a, b) : fn === "fitBounds" ? orig(a, { ...(b || {}), animate: false }) : orig({ ...a, animate: false }, b);
+}
+map.on("moveend", () => {
+  if (state.view3d && G.viewer && !G.following) { const c = map.getCenter(); globeFlyTo(c.lng, c.lat, map.getZoom(), map.getBearing()); }
+});
+
+async function set3d(fly) {
+  hideTip();                           // no deck picking in 3D
+  const on = state.view3d;
+  document.body.classList.toggle("globe-on", on);
+  if (!on) {
+    if (G.viewer && !globeEl.hidden) {
+      mapToGlobe();                    // back in 2D where the globe looked (before hiding: size 0 = NaN)
+      G.following = true; map.jumpTo({ bearing: 0, pitch: 0 }); G.following = false;
+      G.viewer.useDefaultRenderLoop = false;                  // no drawing while hidden
+    }
+    globeEl.hidden = true;
+    renderMapKey(); loadHexes(); redraw();
+    return;
+  }
+  if (state.res !== 8) { state.res = 8; refreshLegend(); }    // 3D always shows res-8 categories
+  showStatus("Loading the 3D view…");
+  try { await ensureGlobe(); }
+  catch (e) {
+    G.loading = null; state.view3d = false; document.body.classList.remove("globe-on");
+    showStatus(`3D view: ${e.message || e}`); renderQuickbar(); return;
+  }
+  showStatus("");
+  if (!state.view3d) return;           // switched off again while loading
+  globeEl.hidden = false;
+  G.viewer.useDefaultRenderLoop = true;
+  G.viewer.resize();
+  syncGlobe();
+  const c = map.getCenter();
+  await globeFlyTo(c.lng, c.lat, fly ? Math.max(map.getZoom(), 10) : map.getZoom(), map.getBearing(), fly ? 1.5 : 0);
+  renderMapKey();
+}
+
+// backgrounds as imagery (the vector basemap and the browser-coloured physical tiles are MapLibre-only):
+// Map / Physical = EOX Terrain Light, shaded by the terrain; Satellite = the map's imagery source;
+// Night lights = Terrain Light darkened + our VIIRS tiles. (CARTO's raster tiles now need an API key:
+// they came back with "API KEY REQUIRED" drawn on them, Dec 2026.) EOX (maps.eox.at, read 4 Dec
+// 2026): "Just feel free to use them" with a link back and the credit below; rate-limited under load.
+const EOX_LIGHT = { url: "https://tiles.maps.eox.at/wmts/1.0.0/terrain-light_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg",
+  maximumLevel: 16, credit: '<a href="https://maps.eox.at" target="_blank" rel="noopener">Terrain Light</a> { Data © OpenStreetMap contributors and others, Rendering © EOX }' };
+function globeBackgrounds(bg) {
+  if (bg === "satellite" && imagery) return [{ url: imagery.tiles[0], maximumLevel: imagery.maxzoom ?? 18, credit: imagery.attribution }];
+  if (bg === "physical") return [{ physical: true, url: DEM_TILES + "{z}/{x}/{y}.png", maximumLevel: 12,
+    credit: "Elevation colours: Terrain Tiles (Mapzen / AWS; SRTM, GMTED2010 courtesy of the U.S. Geological Survey)" }];
+  if (bg === "night") return [{ ...EOX_LIGHT, brightness: 0.22 }, { url: `${API}/api/tiles/nightlights/{z}/{x}/{y}.png?blank=1`, maximumLevel: 11,
+    credit: "Night lights: VIIRS VNL, Earth Observation Group, Payne Institute for Public Policy" }];
+  return [EOX_LIGHT];
+}
+function provider({ physical, ...o }) {
+  const p = new Cesium.UrlTemplateImageryProvider({ ...o, credit: new Cesium.Credit(o.credit, true) });
+  // Physical: the same browser-side elevation colours as the 2D map, from the terrarium DEM tiles
+  if (physical) p.requestImage = async (x, y, level) => {
+    const r = await fetch(`${DEM_TILES}${level}/${x}/${y}.png`);
+    if (!r.ok) throw new Error(`DEM tile ${r.status}`);
+    // a plain canvas: Cesium flips canvas / image sources for WebGL, but not an ImageBitmap it did not
+    // make itself (an ImageBitmap drew every tile upside down)
+    const src = await colourDemTile(await r.blob(), true), cv = document.createElement("canvas");
+    cv.width = src.width; cv.height = src.height; cv.getContext("2d").drawImage(src, 0, 0);
+    return cv;
+  };
+  return p;
+}
+function globeLine(ds, ring, width, color, z, props) {
+  ds.entities.add({ polyline: { positions: Cesium.Cartesian3.fromDegreesArray(ring.flat()), clampToGround: true, width,
+    zIndex: z, material: Cesium.Color.fromCssColorString(color) }, properties: props });
+}
+// zones, selection, backgrounds and hexes on the globe (called from redraw)
+function syncGlobe() {
+  const v = G.viewer;
+  if (!v || !state.view3d) return;
+  const bg = state.background, key = bg === "satellite" ? `${bg}:${imagery?.provider}` : bg;
+  if (key !== G.baseKey) {
+    G.base.forEach(l => v.imageryLayers.remove(l, true));
+    G.base = globeBackgrounds(bg).map(({ brightness, ...o }, i) => {
+      const l = v.imageryLayers.addImageryProvider(provider(o), i);
+      if (brightness != null) l.brightness = brightness;
+      return l;
+    });
+    G.baseKey = key;
+    v.scene.globe.enableLighting = bg !== "satellite";       // relief shading (the photos have their own shadows)
+    G.labelSig = null; updateLabels();                       // light labels on night lights
+  }
+  // hexes (512 px tiles, as in 2D; blank=1: Cesium counts a 204 as a failed tile)
+  const url = state.hexesOn ? `${API}/api/tiles/hexes/{z}/{x}/{y}.png?blank=1&hide=${[...state.hidden].sort().join(",")}`
+    + (outlineMode() ? "&style=outline" : "") : null;
+  if (url !== G.hexUrl) {
+    if (G.hex) v.imageryLayers.remove(G.hex, true);
+    G.hex = url ? v.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({ url, tileWidth: 512, tileHeight: 512,
+      maximumLevel: 16, credit: new Cesium.Credit("Hexes: Speedtest® by Ookla® open data · WorldPop", true) })) : null;
+    G.hexUrl = url;
+  }
+  if (G.hex) G.hex.alpha = state.hexOpacity;
+  // zones: ink outline with a white halo, number at the centre (clickable)
+  if (state.zones && !G.zonesBuilt) {
+    for (const f of state.zones.features) {
+      const rank = f.properties.rank;
+      for (const ring of ringsOf(f.geometry)) {
+        globeLine(G.zones, ring, 4.5, "rgba(255,255,255,0.86)", 0, { rank });
+        globeLine(G.zones, ring, 1.6, "rgba(25,25,25,0.86)", 1, { rank });
+      }
+      G.zones.entities.add({ position: Cesium.Cartesian3.fromDegrees(f.properties.lon, f.properties.lat), properties: { rank },
+        label: { text: String(rank), font: "700 13px system-ui, sans-serif", fillColor: Cesium.Color.fromCssColorString("#191919"),
+          outlineColor: Cesium.Color.WHITE, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 400e3) } });
+    }
+    G.zonesBuilt = true;
+  }
+  G.zones.show = !!state.layers.zones;
+  // selection outline and search pin
+  if (state.selected !== G.selObj || state.pin !== G.pinObj) {
+    G.sel.entities.removeAll(); G.selObj = state.selected; G.pinObj = state.pin;
+    const shape = selectionShape(), area = shape?.type === "area";
+    if (shape) for (const ring of ringsOf(shape.feature.geometry)) {
+      globeLine(G.sel, ring, area ? 6 : 7, "#ffffff", 2);
+      globeLine(G.sel, ring, area ? 2 : 3, "#191919", 3);
+    }
+    if (state.pin) G.sel.entities.add({ position: Cesium.Cartesian3.fromDegrees(state.pin.lon, state.pin.lat),
+      point: { pixelSize: 12, color: Cesium.Color.fromCssColorString("#191919"), outlineColor: Cesium.Color.WHITE, outlineWidth: 3,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+  }
+  v.scene.requestRender();
+}
+// Place names in 3D (user feedback, Dec 2026: no city names in 3D). The 2D basemap's labels are
+// MapLibre-only, and draped raster labels would lie flat on the slopes, so the names come from our
+// OSM place index (/api/places) as Cesium labels standing up on the ground: cities and towns loaded
+// once, villages / hamlets / neighbourhoods around the view centre when close. Each type shows up to a
+// distance from the camera (LABEL_FAR); overlapping labels are hidden, more important first.
+const LABEL_FONT = { city: [15, "700"], town: [13, "600"], village: [12, "500"], hamlet: [11, "500"], neighbourhood: [11.5, "italic 600"] };
+const LABEL_FAR = { city: 900e3, town: 300e3, village: 45e3, hamlet: 18e3, neighbourhood: 9e3 };   // metres from the camera
+const LOCAL_TYPES = ["village", "hamlet", "neighbourhood"];
+async function updateLabels() {
+  const v = G.viewer;
+  if (!v || !state.view3d) return;
+  if (!G.labels) G.labels = v.scene.primitives.add(new Cesium.LabelCollection({ scene: v.scene }));
+  if (!G.bigPlaces) G.bigPlaces = fetch(`${API}/api/places?bbox=25,35,45.5,42.5&types=city,town&limit=3000`)
+    .then(r => r.ok ? r.json() : { items: [] }).then(j => j.items).catch(() => []);
+  const big = await G.bigPlaces;
+  const cv = v.scene.canvas, g = groundAt(new Cesium.Cartesian2(cv.clientWidth / 2, cv.clientHeight / 2));
+  const dist = g ? Cesium.Cartesian3.distance(v.camera.positionWC, g.pos) : v.camera.positionCartographic.height;
+  const local = g ? LOCAL_TYPES.filter(t => LABEL_FAR[t] > dist * 0.6) : [];
+  let near = [];
+  if (local.length) {
+    const km = LABEL_FAR[local[0]] / 1000, dy = km / 111, dx = km / (111 * Math.cos(g.lat * Math.PI / 180));
+    const key = `${local.join()}|${(g.lon / dx).toFixed(0)}|${(g.lat / dy).toFixed(0)}`;    // refetch after ~1 radius of movement
+    if (key !== G.nearKey) {
+      G.nearKey = key;
+      const box = [g.lon - 2 * dx, g.lat - 2 * dy, g.lon + 2 * dx, g.lat + 2 * dy].map(x => x.toFixed(4)).join(",");
+      G.near = await fetch(`${API}/api/places?bbox=${box}&types=${local.join(",")}&limit=2000`)
+        .then(r => r.ok ? r.json() : { items: [] }).then(j => j.items).catch(() => []);
+    }
+    near = G.near || [];
+  }
+  const night = state.background === "night", sig = `${big.length}|${local.length ? G.nearKey : ""}|${night}`;
+  if (sig !== G.labelSig) {           // rebuild only when the set of places or the style changed
+    G.labelSig = sig;
+    G.labels.removeAll();
+    const fill = Cesium.Color.fromCssColorString(night ? "#ecece8" : "#1f1f1f");
+    const halo = Cesium.Color.fromCssColorString(night ? "#1b1e27" : "#ffffff");
+    for (const p of [...big, ...near]) {
+      const [px, weight] = LABEL_FONT[p.type] || LABEL_FONT.village;
+      G.labels.add({ position: Cesium.Cartesian3.fromDegrees(p.lon, p.lat), text: p.name,
+        font: `${weight} ${px}px system-ui, "Segoe UI", sans-serif`, fillColor: fill, outlineColor: halo, outlineWidth: 3,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE, verticalOrigin: Cesium.VerticalOrigin.CENTER,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY, show: false,
+        id: { place: p.name, type: p.type, w: p.name.length * px * 0.58 + 8, h: px + 6 } });
+    }
+  }
+  declutterLabels();
+}
+function declutterLabels() {
+  const v = G.viewer, sc = v.scene, cam = v.camera.positionWC, cv = sc.canvas;
+  const occluder = new Cesium.EllipsoidalOccluder(Cesium.Ellipsoid.WGS84, cam), kept = [];
+  for (let i = 0; i < G.labels.length; i++) {
+    const l = G.labels.get(i), t = l.id.type;
+    l.show = false;
+    if (Cesium.Cartesian3.distance(cam, l.position) > LABEL_FAR[t] || !occluder.isPointVisible(l.position)) continue;
+    const p = l.computeScreenSpacePosition(sc);
+    if (!p || p.x < -40 || p.y < -20 || p.x > cv.clientWidth + 40 || p.y > cv.clientHeight + 20) continue;
+    const w = l.id.w / 2, h = l.id.h / 2;
+    if (kept.some(b => p.x - w < b[2] && p.x + w > b[0] && p.y - h < b[3] && p.y + h > b[1])) continue;
+    kept.push([p.x - w, p.y - h, p.x + w, p.y + h]);
+    l.show = true;
+  }
+  sc.requestRender();
+}
+
+// 2D: the res-8 dot tiles when zoomed out with a coverage filter; 3D: the globe
+function sync3d() {
+  syncGlobe();
+  if (!map.getLayer("hex3d")) return;
+  const raster = rasterHexes();
+  map.setLayoutProperty("hex3d", "visibility", raster ? "visible" : "none");
+  if (!raster) return;
+  map.setPaintProperty("hex3d", "raster-opacity", state.hexOpacity);
+  const url = hexTileUrl();
+  if (url !== state.hexTileUrl) { map.getSource("hex3d").setTiles([url]); state.hexTileUrl = url; }
+}
+// 2D with res-8 dots (zoomed out with a filter): a click opens the res-8 hex under the pointer
+map.on("click", e => {
+  if (state.view3d || !rasterHexes()) return;
+  if (overlay.pickObject({ x: e.point.x, y: e.point.y, radius: 2 })) return;     // a zone or point took it
+  selectHex(h3.latLngToCell(e.lngLat.lat, e.lngLat.lng, 8), false, true, [e.lngLat.lng, e.lngLat.lat]);
+});
+// relief: the switch in 2D; always on with the physical background
+// The physical background always has its relief too (elevation colours alone look flat).
+const reliefForced = () => state.background === "physical";
+function setRelief() {
+  if (!map.getLayer("relief")) return;
+  map.setLayoutProperty("relief", "visibility", state.layers.relief || reliefForced() ? "visible" : "none");
+  map.setPaintProperty("relief", "hillshade-exaggeration", reliefForced() ? 0.5 : 0.35);
+}
+// On physical / satellite / night lights the basemap's white roads would dominate (and on the dark
+// night raster they look like lit streets), so roads, bridges and buildings are hidden there.
+const ROAD_LAYER = /^(tunnel|road|bridge|building|aeroway)/;
+// Exception: on night lights the road centre lines come back from zoom 12 as DARK lines (no casings),
+// so a zoomed-in city is not one shapeless glow (user feedback, Dec 2026); dark, they cannot be
+// mistaken for lit streets.
+const NIGHT_ROAD = id => /^(tunnel|road|bridge)_/.test(id) && !/case/.test(id);
+// Basemap paint per background: physical = atlas-blue water; night = a dark basemap, so the night
+// raster (clipped to Türkiye by the API) has no light frame around it, with light labels.
+// Neighbouring countries stay a dark grey (no night-light data there), Türkiye's unlit land is the
+// raster's darker navy. Originals are saved on first change and restored for the other backgrounds.
+const BASEMAP_PAINT = {
+  physical: l => l.id === "water" ? { "fill-color": "#a9c8e0" } : null,
+  night: l => l.type === "background" ? { "background-color": "#1b1e27" }
+    : l.id === "water" ? { "fill-color": "#0e1320" }
+    : l.type === "fill" ? { "fill-color": "rgba(0, 0, 0, 0)" }
+    : l.id === "waterway" ? { "line-color": "#1f2a3a" }
+    : l.id.startsWith("boundary") ? { "line-color": l.id === "boundary_country_inner" ? "#5a606e" : "#3a3f4c" }
+    : l.type === "line" && NIGHT_ROAD(l.id) ? { "line-color": "rgba(8, 10, 18, 0.6)", "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.5, 0, 12.5, 1] }
+    : l.type === "symbol" ? { "text-color": "#ecece8", "text-halo-color": "rgba(12, 14, 22, 0.9)" } : null,
+};
+const basemapOriginal = new Map();
+function setBasemapPaint() {
+  const rule = BASEMAP_PAINT[state.background];
+  for (const l of map.getStyle()?.layers || []) {
+    if (!state.basemapIds?.has(l.id)) continue;           // our own layers keep their paint
+    const want = rule ? rule(l) || {} : {};
+    for (const [k, v] of Object.entries(want)) {
+      const key = `${l.id}|${k}`;
+      if (!basemapOriginal.has(key)) basemapOriginal.set(key, map.getPaintProperty(l.id, k));
+      map.setPaintProperty(l.id, k, v);
+    }
+    for (const [key, v] of basemapOriginal) {           // restore what this background does not change
+      const [id, k] = key.split("|");
+      if (id === l.id && !(k in want)) map.setPaintProperty(id, k, v);
+    }
+  }
+}
+function setBackground() {
+  for (const id of ["physical", "satellite", "night"]) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", state.background === id ? "visible" : "none");
+  setBasemapPaint();
+  for (const l of map.getStyle()?.layers || []) {
+    if (l.type !== "symbol" && ROAD_LAYER.test(l.id))
+      map.setLayoutProperty(l.id, "visibility", state.background === "map" || (state.background === "night" && NIGHT_ROAD(l.id)) ? "visible" : "none");
+  }
+  setRelief();                     // the 3D shadow layer depends on the background
+}
+
+const resForZoom = z => z < 6 ? 5 : z < 7.5 ? 6 : z < 9 ? 7 : 8;
+const LABEL_ZOOM = 6.5;
+const coarseAlpha = p => Math.max(30, Math.min(175, 30 + 36 * Math.log10(Math.max(p, 1))));
+const coarseRgb = d => rgb(SEQ[BINS.filter(b => d.risk_share >= b).length]);
+const coarseColor = d => [...coarseRgb(d), coarseAlpha(d.people)];
+const fineColor = d => d.category === "sparse" ? [250, 250, 248, 40]
+  : [...rgb((CAT[d.category] || CAT.low).hex), d.category === "served" ? 150 : 240];
+const SPARSE_LINE = [...rgb(CAT.sparse.hex), 255];
+const fineLine = d => d.category === "sparse" ? SPARSE_LINE : [255, 255, 255, 200];
+// On the satellite background the hexes are drawn as coloured outlines over a faint tint, so the
+// imagery stays visible (user request, Dec 2026). The tint keeps them clickable (fully transparent
+// fills are not picked) and still shows the category when hexes are only a few pixels wide.
+const outlineMode = () => state.background !== "map";      // physical, satellite, night lights
+const OUTLINE_FILL_ALPHA = 28;
+const OUTLINE_ORDER = ["sparse", "served", "low", "medium", "high", "underserved"];   // later = on top
+const fineColorOutline = d => d.category === "sparse" ? [250, 250, 248, 12]
+  : [...rgb((CAT[d.category] || CAT.low).hex), OUTLINE_FILL_ALPHA];
+const fineLineOutline = d => [...rgb((CAT[d.category] || CAT.low).hex), 255];
+const coarseColorOutline = d => [...coarseRgb(d), Math.round(coarseAlpha(d.people) / 4)];
+const coarseLineOutline = d => [...coarseRgb(d), Math.min(255, coarseAlpha(d.people) + 60)];   // readable on tints
+// outline width grows with the zoom: hairlines on the country view, 3 px when hexes fill the screen
+const outlineWidth = () => Math.max(1, Math.min(3, (map.getZoom() - 8) / 2 + 1));
+
+function tooltip({ object, layer }) {
+  if (!object || !layer) return null;
+  const style = null;                  // kept so every branch below reads the same; #tip has the styling
+  if (layer.id.startsWith("hex-8")) return { html: `<b>${esc(CAT[object.category]?.label)}</b><br>${num(object.population)} people · click for details`, style };
+  if (layer.id.startsWith("hex-")) return { html: `<b>${pct(object.risk_share)}</b> gap-weighted share<br>${big(object.people)} people`, style };
+  if (layer.id === "zones") return { html: `<b>Expansion zone #${object.properties.rank}</b><br>${esc(object.properties.province)}`, style };
+  if (layer.id.startsWith("st-")) {
+    const t = layer.id.slice(3).toUpperCase(), c = object.n_cells;
+    return { html: `<b>${esc(object.operator)}</b> · ${esc(RADIO[TECH[t].radio])} · ${num(c)} cell${c === 1 ? "" : "s"}<br><span style="color:#5f5f5f">Estimated position (circle: ~${STATION_MIN_M} m), cells grouped within ~400 m · last seen ${object.year}</span>${areaNote(object)}`, style };
+  }
+  if (layer.id === "services") return { html: `<b>${esc(SVC[object.cat]?.label || object.cat)}</b>${object.name ? `<br>${esc(object.name)}` : ""}<br><span style="color:#5f5f5f">OpenStreetMap</span>`, style };
+  if (layer.id === "telecom") return { html: `<b>${esc(TEL[object.cat]?.label || object.cat)}</b>${object.name ? `<br>${esc(object.name)}` : ""}<br><span style="color:#5f5f5f">OpenStreetMap</span>`, style };
+  if (layer.id.startsWith("lte")) return { html: `<b>${esc(object.operator)}</b> · 4G site (${num(object.n_cells)} cell${object.n_cells === 1 ? "" : "s"})<br><span style="color:#5f5f5f">Approximate position: cells spread ${object.spread_km < 1 ? Math.round(object.spread_km * 1000) + " m" : object.spread_km.toFixed(1) + " km"} (circle) · last seen ${object.year}</span>${areaNote(object)}`, style };
+  if (layer.id === "sim") return { html: `<b>${SIM[object.tier].label} signal</b> · ${object.rsrp} dBm<br><span style="color:#5f5f5f">Line of sight ${object.los ? "clear" : "blocked by terrain"} · scenario, not today's coverage</span>`, style };
+  if (layer.id === "sim-site") return { html: `<b>${esc(object.label)}</b>`, style };
+  if (layer.id === "pin") return { html: `<b>${esc(object.name)}</b>`, style };
+  return null;
+}
+
+// approximate-area circle of a station: 4G = spread of its cells' estimates, 2G / 3G / 5G groups
+// have no spread (cells binned in a ~400 m square) -> the same minimum as 4G
+const STATION_MIN_M = 300;
+const stationRadiusM = d => Math.max(STATION_MIN_M, 1000 * (d.spread_km || 0));
+function areaNote(d) {              // the circle can be wider than the view (spread of up to 10 km at city zoom)
+  const c = map.getCanvas(), mpp = 40075016.686 * Math.cos(d.lat * Math.PI / 180) / (512 * 2 ** map.getZoom());
+  const rPx = stationRadiusM(d) / mpp, w = c.clientWidth, h = c.clientHeight;
+  if (rPx > 0.45 * Math.min(w, h)) return `<br><span style="color:#5f5f5f">The circle is wider than the view – zoom out to see it.</span>`;
+  if (rPx < 4) return `<br><span style="color:#5f5f5f">The circle is smaller than the dot – zoom in to see it.</span>`;
+  return "";
+}
+
+let hexLayer = null;
+const cache = { 5: null };
+let ctrl = null;
+
+function buildHexLayer() {
+  const res = state.res, fine = res === 8;
+  const ol = outlineMode(), w = ol ? Math.round(outlineWidth() * 4) / 4 : 0;
+  let data = fine && state.hidden.size ? state.items.filter(d => !state.hidden.has(d.category)) : state.items;
+  // outlines share edges: draw the important categories last so their outline stays whole
+  if (ol && fine) data = [...data].sort((a, b) => OUTLINE_ORDER.indexOf(a.category) - OUTLINE_ORDER.indexOf(b.category));
+  else if (ol) data = [...data].sort((a, b) => a.risk_share - b.risk_share);
+  hexLayer = new deck.H3HexagonLayer({
+    id: `hex-${res}`, data, pickable: true, extruded: false, highPrecision: fine, autoHighlight: true, opacity: state.hexOpacity,
+    highlightColor: [255, 255, 255, 90],
+    getHexagon: d => d.h3,
+    getFillColor: ol ? (fine ? fineColorOutline : coarseColorOutline) : fine ? fineColor : coarseColor,
+    stroked: fine || ol, getLineColor: ol ? (fine ? fineLineOutline : coarseLineOutline) : fine ? fineLine : [255, 255, 255, 200],
+    lineWidthUnits: "pixels",
+    getLineWidth: ol ? w : d => (fine && d.category === "sparse" ? 1.2 : 0.6), lineWidthMinPixels: 0.6,
+    updateTriggers: { getFillColor: ol, getLineColor: ol, getLineWidth: [ol, w] },
+    onClick: ({ object, coordinate }) => { if (object) fine ? selectHex(object.h3, false, false, coordinate) : selectCoarse(object, res); },
+  });
+}
+
+// Selected zone: dim everything outside it ("spotlight") instead of tinting the zone itself,
+// which made the gap hexes inside look muddy. Mask = world polygon with the zone as a hole.
+const WORLD = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+function zoneMask(feature) {
+  const g = feature.geometry;
+  const outers = g.type === "Polygon" ? [g.coordinates[0]] : g.coordinates.map(p => p[0]);
+  return { type: "Feature", geometry: { type: "Polygon", coordinates: [WORLD, ...outers] } };
+}
+
+// ---------- how the selection is drawn at the current zoom ---------------------------------
+// Zoomed far out, the full decoration looked bad (user feedback, Dec 2026): a selected hex became
+// a black-and-white blob, and a zone's or area's spotlight dimmed the whole map around a few
+// pixels. So the decoration follows the selection's size on screen:
+//   >= SPOT_PX wide: spotlight (dim the rest) + thick outline;  >= MARK_PX: thinner outline, no
+//   spotlight;  smaller: a ring marker at its centre instead of the outline.
+const SPOT_PX = 80, MARK_PX = 14;
+function screenSize(coords) {          // largest side (px) of the screen bbox of [lon, lat] points
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const c of coords) {
+    const p = map.project(c);
+    x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+  }
+  return Math.max(x1 - x0, y1 - y0);
+}
+const ringsOf = g => g.type === "Polygon" ? [g.coordinates[0]] : g.type === "MultiPolygon" ? g.coordinates.map(p => p[0]) : [];
+// { feature, centre, size, mode: "spot" | "line" | "mark" } for the current selection, or null
+function selectionShape() {
+  const s = state.selected;
+  let feature = null, centre = null;
+  if (s?.type === "hex") {
+    const ring = h3.cellToBoundary(s.h3, true);
+    feature = { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] } };
+    centre = h3.cellToLatLng(s.h3).reverse();
+  } else if (s?.type === "zone" && state.zones) {
+    feature = state.zones.features.find(x => x.properties.rank === s.rank);
+    if (feature) centre = [feature.properties.lon, feature.properties.lat];
+  } else if (s?.type === "area") {
+    feature = s.feature;
+  }
+  if (!feature) return null;
+  const pts = ringsOf(feature.geometry).flat();
+  if (!centre) {
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    centre = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+  }
+  const size = screenSize(pts);
+  const mode = size < MARK_PX ? "mark" : size < SPOT_PX || s.type === "hex" ? "line" : "spot";
+  return { feature, centre, size, mode, type: s.type };
+}
+
+// the point "Look around" uses, as a small dot inside the selected hex (not for search results:
+// their pin is already there)
+const lookDot = () => {
+  const s = state.selected, at = state.lookAt;
+  return s?.type === "hex" && at?.h3 === s.h3 && at.how !== "searched for" ? [at.lon, at.lat] : null;
+};
+
+function overlayLayers() {
+  // `under` layers go below the basemap labels (interleaved), so place names stay on top;
+  // `points` (cells, sites, towers, services) go above the roads and buildings – under them the
+  // streets cut the dots and discs apart at city zoom (user feedback, Dec 2026) – and still below
+  // the place and street names
+  const under = [], top = [], points = [];
+  const near = map.getZoom() >= LABEL_ZOOM;
+  const sel = state.view3d ? null : selectionShape();
+  if (sel?.mode === "spot") {    // zone / province / district: dim the rest
+    under.push(new deck.GeoJsonLayer({ id: "sel-mask", data: [zoneMask(sel.feature)], filled: true, stroked: false,
+      getFillColor: [250, 250, 248, sel.type === "zone" ? 150 : 120], pickable: false }));
+  }
+  if (state.zones && state.layers.zones) {
+    under.push(new deck.GeoJsonLayer({ id: "zones-halo", data: state.zones, filled: false, stroked: true, pickable: false,
+      getLineColor: [...WHITE, 220], lineWidthUnits: "pixels", getLineWidth: near ? 4.5 : 3, updateTriggers: { getLineWidth: near } }));
+    under.push(new deck.GeoJsonLayer({ id: "zones", data: state.zones, filled: false, stroked: true, pickable: true,
+      getLineColor: [...INK, near ? 220 : 170], lineWidthUnits: "pixels", getLineWidth: near ? 1.6 : 1,
+      updateTriggers: { getLineColor: near, getLineWidth: near }, onClick: ({ object }) => object && selectZone(object.properties.rank) }));
+    top.push(new deck.TextLayer({ id: "zone-labels", data: state.zones.features, visible: near,
+      getPosition: f => [f.properties.lon, f.properties.lat], getText: f => String(f.properties.rank), getSize: 12,
+      getColor: [...INK, 255], fontWeight: 700, outlineWidth: 3, outlineColor: [...WHITE, 240],
+      fontSettings: { sdf: true }, characterSet: "0123456789" }));
+  }
+  // point layers: a click on a point opens the res-8 hex under it (when single hexes are shown)
+  const toHex = ({ object }) => { if (object && state.res === 8) selectHex(h3.latLngToCell(object.lat, object.lon, 8), false, false, [object.lon, object.lat], "picked on the map"); };
+  const z = map.getZoom();
+  // base stations by technology; operator toggles apply to all
+  const byOp = a => state.opHidden.size ? a.filter(d => !state.opHidden.has(d.operator)) : a;
+  if (techOn("2G") && state.points.gsm && z >= GROUP_ZOOM) {
+    points.push(new deck.ScatterplotLayer({ id: "st-2g", data: byOp(state.points.gsm), pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: z < 12 ? 1.8 : 2.6, getFillColor: [138, 138, 134, 230],
+      updateTriggers: { getRadius: z < 12 } }));
+  }
+  if (techOn("3G") && state.points.umts && z >= GROUP_ZOOM) {
+    points.push(new deck.ScatterplotLayer({ id: "st-3g", data: byOp(state.points.umts), pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: z < 12 ? 2.6 : 3.4, filled: true, getFillColor: [...WHITE, 160],
+      stroked: true, lineWidthUnits: "pixels", getLineWidth: 1.2, getLineColor: [...INK, 210], updateTriggers: { getRadius: z < 12 } }));
+  }
+  if (techOn("4G") && state.points.lte) {
+    const lte = byOp(state.points.lte);
+    const r = z < 8 ? 0.9 : z < 12 ? 2 : 3;
+    points.push(new deck.ScatterplotLayer({ id: "lte-site", data: lte, pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: r, getFillColor: [...INK, 210],
+      stroked: z >= 12, lineWidthUnits: "pixels", getLineWidth: 1, getLineColor: [...WHITE, 220],
+      updateTriggers: { getRadius: r } }));
+  }
+  if (techOn("5G") && state.points.nr) {
+    const nr = byOp(state.points.nr), big = z >= 9;
+    points.push(new deck.ScatterplotLayer({ id: "st-5g", data: nr, pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: big ? 8.5 : 4, getFillColor: [...INK, 255],
+      stroked: true, lineWidthUnits: "pixels", getLineWidth: 1.5, getLineColor: [...WHITE, 255], updateTriggers: { getRadius: big } }));
+    if (big) points.push(new deck.TextLayer({ id: "st-5g-label", data: nr, pickable: false, getPosition: d => [d.lon, d.lat],
+      getText: () => "5G", getSize: 8.5, fontWeight: 700, getColor: [...WHITE, 255], fontSettings: { sdf: true }, characterSet: "5G" }));
+  }
+  // the station under the pointer: its approximate-area circle (only this one – a circle per site
+  // drew a tangle of arcs over every city) and a ring marker, both with a white halo so they read
+  // on hexes, satellite and night lights
+  const hov = state.stHover && techOn(state.stHoverLayer === "lte-site" ? "4G" : state.stHoverLayer.slice(3).toUpperCase())
+    && !state.opHidden.has(state.stHover.operator) ? [state.stHover] : [];
+  if (hov.length) {
+    points.push(new deck.ScatterplotLayer({ id: "st-area-halo", data: hov, pickable: false, filled: false, stroked: true,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "meters", getRadius: stationRadiusM,
+      lineWidthUnits: "pixels", getLineWidth: 4.5, getLineColor: [...WHITE, 230] }));
+    points.push(new deck.ScatterplotLayer({ id: "st-area", data: hov, pickable: false, filled: true, stroked: true,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "meters", getRadius: stationRadiusM, getFillColor: [...INK, 22],
+      lineWidthUnits: "pixels", getLineWidth: 2, getLineColor: [...INK, 235] }));
+    points.push(new deck.ScatterplotLayer({ id: "st-hover", data: hov, pickable: false, filled: false, stroked: true,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: 9, lineWidthUnits: "pixels",
+      getLineWidth: 2.5, getLineColor: [...INK, 255] }));
+    points.push(new deck.ScatterplotLayer({ id: "st-hover-halo", data: hov, pickable: false, filled: false, stroked: true,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: 11.5, lineWidthUnits: "pixels",
+      getLineWidth: 2, getLineColor: [...WHITE, 255] }));
+  }
+  if (state.layers.telecom && state.points.telecom && z >= TELECOM_ZOOM) {
+    const big = z >= TELECOM_LETTER_ZOOM;
+    points.push(new deck.ScatterplotLayer({ id: "telecom", data: state.points.telecom, pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: big ? 6.5 : 3, getFillColor: [...WHITE, 245],
+      stroked: true, lineWidthUnits: "pixels", getLineWidth: big ? 1.5 : 1.2, getLineColor: [...INK, 255],
+      updateTriggers: { getRadius: big, getLineWidth: big } }));
+    if (big) points.push(new deck.TextLayer({ id: "telecom-letter", data: state.points.telecom, pickable: false,
+      getPosition: d => [d.lon, d.lat], getText: d => TEL[d.cat]?.letter || "?", getSize: 8.5, fontWeight: 700,
+      getColor: [...INK, 255], fontSettings: { sdf: true }, characterSet: "TE?" }));
+  }
+  if (state.layers.services && state.points.services && z >= SERVICE_ZOOM) {
+    const svc = state.svcHidden.size ? state.points.services.filter(d => !state.svcHidden.has(d.cat)) : state.points.services;
+    const big = z >= SERVICE_LETTER_ZOOM;
+    points.push(new deck.ScatterplotLayer({ id: "services", data: svc, pickable: true, onClick: toHex,
+      getPosition: d => [d.lon, d.lat], radiusUnits: "pixels", getRadius: big ? 6.5 : 3, getFillColor: [...WHITE, 245],
+      stroked: true, lineWidthUnits: "pixels", getLineWidth: big ? 1.5 : 1.2, getLineColor: [...INK, 255],
+      updateTriggers: { getRadius: big, getLineWidth: big } }));
+    if (big) points.push(new deck.TextLayer({ id: "services-letter", data: svc, pickable: false,
+      getPosition: d => [d.lon, d.lat], getText: d => SVC[d.cat]?.letter || "?", getSize: 8.5, fontWeight: 700,
+      getColor: [...INK, 255], fontSettings: { sdf: true }, characterSet: "SHCP?" }));
+  }
+  if (sel && sel.mode !== "mark") {
+    // outline as closed paths (an unfilled H3HexagonLayer drew nothing in testing)
+    const d = ringsOf(sel.feature.geometry).map(path => ({ path }));
+    const big = sel.mode === "spot" || (sel.type === "hex" && sel.size >= 40);
+    const [halo, ink] = sel.type === "area" ? (big ? [6, 2] : [4, 1.5]) : big ? [7, sel.type === "hex" ? 3 : 2.5] : [4.5, 2];
+    under.push(new deck.PathLayer({ id: "sel-halo", data: d, getPath: x => x.path, getColor: [...WHITE, 255],
+      widthUnits: "pixels", getWidth: halo, jointRounded: true, updateTriggers: { getWidth: halo } }));
+    under.push(new deck.PathLayer({ id: "sel", data: d, getPath: x => x.path, getColor: [...INK, 255],
+      widthUnits: "pixels", getWidth: ink, jointRounded: true, updateTriggers: { getWidth: ink } }));
+    const look = lookDot();
+    if (look) top.push(new deck.ScatterplotLayer({ id: "look-at", data: [look], getPosition: d => d, pickable: false,
+      radiusUnits: "pixels", getRadius: 3.5, getFillColor: [...INK, 255], stroked: true, lineWidthUnits: "pixels",
+      getLineWidth: 1.5, getLineColor: [...WHITE, 255] }));
+  } else if (sel) {              // too small to outline: a ring marker at its centre
+    top.push(new deck.ScatterplotLayer({ id: "sel-mark", data: [sel], getPosition: d => d.centre, filled: false,
+      stroked: true, radiusUnits: "pixels", getRadius: 7, lineWidthUnits: "pixels", getLineWidth: 2.5,
+      getLineColor: [...INK, 255], pickable: false }));
+    top.push(new deck.ScatterplotLayer({ id: "sel-mark-halo", data: [sel], getPosition: d => d.centre, filled: false,
+      stroked: true, radiusUnits: "pixels", getRadius: 10, lineWidthUnits: "pixels", getLineWidth: 2,
+      getLineColor: [...WHITE, 255], pickable: false }));
+  }
+  const sim = state.sim;
+  if (sim) {
+    const sh = sim.show, bh = sim.backhaul?.best, from = sim.recommendation.action === "upgrade" ? sim.recommendation.site : sim.new;
+    if (bh && sim.backhaul.type !== "none") {
+      const path = [{ path: [[from.lon, from.lat], [bh.lon, bh.lat]] }];
+      under.push(new deck.PathLayer({ id: "sim-bh-halo", data: path, getPath: x => x.path, getColor: [...WHITE, 230], widthUnits: "pixels", getWidth: 4.5 }));
+      under.push(new deck.PathLayer({ id: "sim-bh", data: path, getPath: x => x.path, widthUnits: "pixels", getWidth: 1.8,
+        getColor: sim.backhaul.type === "blocked" ? [...INK, 120] : [...INK, 255] }));
+    }
+    const sites = [{ lon: sim.new.lon, lat: sim.new.lat, label: "New site (scenario)", main: sh.i === -1 },
+      ...sim.upgrades.map((u, i) => ({ lon: u.lon, lat: u.lat, label: `Existing 4G site · ${u.operator} · ${u.dist_km} km`, main: sh.i === i }))];
+    top.push(new deck.ScatterplotLayer({ id: "sim-site", data: sites, pickable: true, getPosition: d => [d.lon, d.lat],
+      radiusUnits: "pixels", getRadius: d => d.main ? 7 : 4.5, getFillColor: d => d.main ? [...INK, 255] : [...WHITE, 255],
+      stroked: true, lineWidthUnits: "pixels", getLineWidth: d => d.main ? 3 : 1.8, getLineColor: d => d.main ? [...WHITE, 255] : [...INK, 255] }));
+  }
+  if (state.pin) {   // search result
+    top.push(new deck.ScatterplotLayer({ id: "pin", data: [state.pin], pickable: true, getPosition: d => [d.lon, d.lat],
+      radiusUnits: "pixels", getRadius: 6, getFillColor: [...INK, 255], stroked: true, lineWidthUnits: "pixels",
+      getLineWidth: 3, getLineColor: [...WHITE, 255] }));
+  }
+  return { under, top, points };
+}
+
+function simLayer() {
+  const rgbA = (k, a) => [...rgb(SIM[k].hex), a];
+  return new deck.H3HexagonLayer({
+    id: "sim", data: state.sim.show.hexes, pickable: true, extruded: false, highPrecision: true, opacity: state.hexOpacity,
+    getHexagon: d => d.h3, getFillColor: d => d.tier === "none" ? [250, 250, 248, 60] : rgbA(d.tier, 215),
+    stroked: true, lineWidthUnits: "pixels", getLineWidth: d => d.tier === "none" ? 1.1 : 0.6, lineWidthMinPixels: 0.6,
+    getLineColor: d => d.tier === "none" ? rgbA("none", 255) : [255, 255, 255, 200],
+    updateTriggers: { getFillColor: state.sim.show.i }, onClick: ({ object, coordinate }) => object && selectHex(object.h3, false, false, coordinate),
+  });
+}
+function redraw() {
+  sync3d();
+  if (state.view3d) { overlay.setProps({ layers: [] }); return; }
+  const beforeId = state.labelLayerId;
+  const below = l => (beforeId ? l.clone({ beforeId }) : l);
+  const { under, top, points } = overlayLayers();
+  // the selection outline sits above the streets (still below the place names)
+  const named = l => (/^sel(-halo)?$/.test(l.id) && state.nameLayerId ? l.clone({ beforeId: state.nameLayerId }) : below(l));
+  // a coverage scenario replaces the gap hexes (its orange ramp must not sit next to the red)
+  const base = state.sim ? simLayer() : state.hexesOn && !rasterHexes() ? hexLayer : null;
+  const aboveRoads = l => (state.nameLayerId ? l.clone({ beforeId: state.nameLayerId }) : below(l));
+  overlay.setProps({ layers: [base && below(base), ...under.map(named), ...points.map(aboveRoads), ...top].filter(Boolean) });
+}
+
+async function loadHexes() {
+  if (state.view3d) return;              // 3D draws the hexes as raster tiles
+  const res = resForZoom(map.getZoom());
+  const changed = res !== state.res;
+  state.res = res;
+  if (changed) refreshLegend();
+  if (res === 5 && cache[5]) state.items = cache[5];
+  else {
+    const b = map.getBounds();
+    const q = res === 5 ? "" : `&bbox=${[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(4)).join(",")}`;
+    if (ctrl) ctrl.abort();
+    ctrl = new AbortController();
+    showStatus("Loading…");
+    try {
+      const r = await fetch(`${API}/api/hexes?res=${res}${q}`, { signal: ctrl.signal });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      const j = await r.json();
+      state.items = j.items;
+      if (res === 5) cache[5] = j.items;
+      showStatus(j.truncated ? "Too many hexes in view – showing the most populated. Zoom in for all." : "");
+    } catch (e) {
+      if (e.name !== "AbortError") showStatus("API error: " + e.message);
+      return;
+    }
+  }
+  buildHexLayer();
+  redraw();
+}
+
+// Point layers: all ~20 k cells in one request (once); services only for the view from SERVICE_ZOOM.
+const pointCtrl = {};
+async function loadPoints() {
+  const jobs = [];
+  for (const t of ["4G", "5G"]) if (techOn(t) && !state.points[TECH[t].layer]) jobs.push([TECH[t].layer, ""]);
+  if (state.layers.telecom && !state.points.telecom) jobs.push(["telecom", ""]);
+  const z = map.getZoom();
+  if (state.layers.services && z >= SERVICE_ZOOM) jobs.push(["services", bboxQuery()]);
+  for (const t of ["2G", "3G"]) if (techOn(t) && z >= GROUP_ZOOM) jobs.push([TECH[t].layer, bboxQuery()]);
+  for (const [layer, q] of jobs) {
+    if (pointCtrl[layer]) pointCtrl[layer].abort();
+    pointCtrl[layer] = new AbortController();
+    try {
+      const r = await fetch(`${API}/api/points?layer=${layer}${q}`, { signal: pointCtrl[layer].signal });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      state.points[layer] = (await r.json()).items;
+    } catch (e) {
+      if (e.name !== "AbortError") showStatus(`${{ lte: "4G sites", nr: "5G cells", gsm: "2G cells", umts: "3G cells", telecom: "Towers", services: "Services" }[layer]}: ${e.message}`);
+      continue;
+    }
+  }
+  refreshLayers();
+  redraw();
+}
+
+async function loadMeta() {
+  try {
+    const [s, z] = await Promise.all([fetch(`${API}/api/summary`).then(async r => {
+                                        const j = await r.json();
+                                        if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);   // e.g. no predictions yet
+                                        return j;
+                                      }),
+                                      fetch(`${API}/api/sites`).then(r => r.ok ? r.json() : null)]);
+    state.summary = s; state.zones = z;
+    if (s.rf_profiles) state.simProfiles = s.rf_profiles;
+    glossaryFromSummary(s);
+    renderOverview(); renderZones(); renderQuickbar(); redraw();
+    maybeShowIntro();
+    // shareable selection: ?hex=<h3 id> or ?zone=<rank> (the map view itself is in the #hash)
+    const qs = new URLSearchParams(location.search);
+    if (qs.get("zone")) selectZone(+qs.get("zone"));
+    if (qs.get("hex")) selectHex(qs.get("hex"));
+  } catch (e) {
+    document.getElementById("tab-overview").innerHTML = `<div class="empty">API not ready: ${esc(e.message)}</div>`;
+  }
+}
+
+let timer = null;
+map.on("moveend", () => { clearTimeout(timer); timer = setTimeout(() => { loadHexes(); if (state.layers.services || techOn("2G") || techOn("3G")) loadPoints(); }, 200); });
+map.on("zoomend", () => { redraw(); if (state.layers.telecom || state.layers.services || state.layers.stations) refreshLayers(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !introEl.hidden) { closeIntro(); return; }
+  if (e.key === "Escape" && !svEl.hidden) { closeStreetView(); return; }     // the viewer first, the selection stays
+  if (e.key === "Escape" && document.activeElement !== qEl) clearSelection();
+});
+// start right away: waiting for the map "load" event would also wait for every basemap tile
+loadHexes();
+loadMeta();
+if (["stations", "services", "telecom"].some(k => state.layers[k])) loadPoints();
+</script>
+</body>
+</html>

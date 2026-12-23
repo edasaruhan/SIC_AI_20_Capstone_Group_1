@@ -1,0 +1,97 @@
+<!doctype html>
+{% set z = r %}
+<html lang="en"><head><meta charset="utf-8">
+<title>GapMap Türkiye – {{ r.name }} ({{ r.Kind }})</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>{% include "report_base.css" %}
+  @page { margin: 12mm 14mm 12mm; }      /* one page: 6 mm more than the zone report */
+  h2 { margin: 4mm 0 2mm; }
+  table.tight td, .facts td { padding: .7mm 1.5mm; }
+  footer { line-height: 1.4; }
+  .two { grid-template-columns: 1.15fr 1fr; gap: 5mm; }
+  .tiles { margin-top: 3mm; } .lead { margin-top: 3mm; }
+  .seq { display: flex; flex-wrap: wrap; gap: 1mm 3mm; font-size: 7.5pt; color: var(--ink-2); margin-top: 1.5mm; }
+  .seq i { display: inline-block; width: 2.6mm; height: 2.6mm; border-radius: .5mm; margin-right: 1mm; vertical-align: -.4mm; }
+</style></head>
+<body>
+<div class="toolbar no-print">
+  {% if pdf_available %}<a href="{{ pdf_url }}" download="gapmap_{{ r.kind }}_{{ r.name|replace(' ', '_') }}.pdf">Download PDF</a>{% endif %}
+  <button onclick="window.print()">{{ "Print" if pdf_available else "Save as PDF / Print" }}</button>
+  <a href="/">Open the map</a>
+</div>
+<div class="sheet">
+  <header>
+    <div>
+      <div class="kicker">GapMap Türkiye · {{ r.Kind }} summary</div>
+      <h1>{{ r.name }}{% if r.kind == "district" %} <span style="font-weight:400;color:var(--ink-2)">· {{ r.province }}</span>{% endif %}</h1>
+      <div class="districts">{{ r.hexes|num }} inhabited hexagons (H3 res 8){% if r.n_districts %} · {{ r.n_districts }} districts{% endif %}{% if r.zones %} · {{ r.zones|length }} expansion zone{{ "" if r.zones|length == 1 else "s" }}{% endif %}</div>
+    </div>
+    <div class="meta">Generated {{ r.generated }}<br>Fixed broadband · Ookla 2025<br>10 Mb/s target (ITU / UN 2030)</div>
+  </header>
+
+  <p class="lead"><b>{{ r.unmeasured_people|big }}</b> people live in hexagons with too few speed tests (&lt; 5) to measure, and
+    {{ r.underserved_hexes|num }} hexagon{{ " was" if r.underserved_hexes == 1 else "s were" }} measured below 10 Mb/s.
+    {% if r.check %}Of the hexagons unmeasured in 2025, {{ r.check.hexes|num }} got ≥ 5 tests in {{ r.check.year }}: {{ r.check.slow|num }} {{ "was" if r.check.slow == 1 else "were" }} below 10 Mb/s.{% endif %}</p>
+
+  <div class="tiles">
+    <div class="tile"><b>{{ r.people|big }}</b><span>people in inhabited hexagons</span></div>
+    <div class="tile"><b>{{ r.measured_share|pct }}</b><span>of people with reliable speed data</span></div>
+    <div class="tile"><b>{{ r.high_people|big }}</b><span>people in high-gap unmeasured hexagons</span></div>
+    <div class="tile"><b>{{ '%.1f'|format(100 * r.risk_share) }}%</b><span>gap-weighted share (people × gap score)</span></div>
+  </div>
+
+  <div class="two">
+    <div>
+      <h2>Map · gap-weighted share</h2>
+      <div class="map">{{ r.svg|safe }}</div>
+      <div class="seq">{% for c, l in r.seq %}<span><i style="background:{{ c }}"></i>{{ l }}</span>{% endfor %}</div>
+      <p class="note">Res-7 cells (~5 km²) sum the res-8 hexagons inside them; fainter = fewer people. Grey line = the {{ r.kind }}{% if r.zones %}; black outlines = expansion zones with their rank{% endif %}.</p>
+    </div>
+    <div>
+      <h2>People by status</h2>
+      <div class="stack">{% for s in r.status_mix %}<span style="flex:{{ s.people }};{{ s.style }}"></span>{% endfor %}</div>
+      <table style="margin-top:2mm" class="tight">
+        <tr><th>Status</th><th class="n">Hexagons</th><th class="n">People</th><th class="n">Share</th></tr>
+        {% for s in r.status_mix %}<tr><td><span class="sw" style="{{ s.style }};display:inline-block;vertical-align:middle;margin-right:1.5mm"></span>{{ s.label }}</td>
+          <td class="n">{{ s.hexes|num }}</td><td class="n">{{ s.people|big }}</td><td class="n">{{ s.share|pct }}</td></tr>{% endfor %}
+      </table>
+      {% if r.zones %}
+      <h2>Expansion zones · {{ r.zones|length }} of {{ r.n_zones }}</h2>
+      <p style="margin:0;font-size:8.8pt">{% for zz in r.zones %}<b>#{{ zz.rank }}</b>{% if zz.share < 0.995 %} ({{ zz.share|pct }} here){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
+      <p class="note">Ranked by gap-weighted people across Türkiye; "(x% here)" = share of the zone's people inside this {{ r.kind }}.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if r.districts %}
+  <h2>Districts with the most gap-weighted people</h2>
+  <table class="tight">
+    <tr><th>District</th><th class="n">People</th><th class="n">Unmeasured</th><th class="n">High gap</th><th class="n">Gap-weighted people</th><th class="n">Share</th></tr>
+    {% for x in r.districts %}<tr><td>{{ x.name }}</td><td class="n">{{ x.people|big }}</td><td class="n">{{ x.unmeasured|big }}</td><td class="n">{{ x.high|big }}</td><td class="n">{{ x.rp|num }}</td><td class="n">{{ '%.1f'|format(100 * x.share) }}%</td></tr>{% endfor %}
+  </table>
+  {% endif %}
+
+  <h2>Unmeasured hexagons with the largest gap (people × gap score)</h2>
+  {% if r.top_hexes %}
+  <table class="tight">
+    <tr><th>Near (OSM)</th>{% if r.kind == "province" %}<th>District</th>{% endif %}<th class="n">People</th><th class="n">Gap score · chance &lt; 10 Mb/s</th><th class="n">{{ r.validation.year if r.validation else "Later" }} measurement</th><th>Hexagon (H3)</th></tr>
+    {% for h in r.top_hexes %}<tr><td>{% if h.place %}{{ h.place.name }} <span class="note">{{ '%.1f'|format(h.place.km) }} km</span>{% else %}–{% endif %}</td>
+      {% if r.kind == "province" %}<td>{{ h.district or "–" }}</td>{% endif %}
+      <td class="n">{{ h.people|num }}</td><td class="n">{{ '%.2f'|format(h.score) }} {{ h.band }}{% if h.chance is not none %} · {{ h.chance|pct }}{% endif %}</td>
+      <td class="n">{% if h.later and h.later.tests >= 5 %}<span class="{{ 'bad' if h.later.mbps < 10 else 'ok' }}">{{ '%.1f'|format(h.later.mbps) }} Mb/s</span>{% elif h.later %}<span class="note">{{ h.later.tests }} test{{ "" if h.later.tests == 1 else "s" }}</span>{% else %}–{% endif %}</td>
+      <td class="mono">{{ h.h3 }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="note">No unmeasured hexagons.</p>{% endif %}
+
+  <footer>
+    <b>Method.</b> Hexagons with ≥ 5 fixed-broadband speed tests (Ookla 2025) are <i>measured</i>; for the others a LightGBM
+    classifier gives a gap score for "below 10 Mb/s". Bands: high = top 10% of unmeasured hexagons, medium = next 20%; sparse
+    hexagons (≤ 15 people) are not ranked.{% if r.validation %} In the {{ r.validation.year }} check, the share really below 10 Mb/s was
+    high {{ r.validation.bands.high|pct }}, medium {{ r.validation.bands.medium|pct }}, low {{ r.validation.bands.low|pct }}.{% endif %}
+    Boundaries: geoBoundaries {{ "ADM1" if r.kind == "province" else "ADM2" }}, by hexagon centre. A planning aid, not a count of people below 10 Mb/s.<br>
+    Data: Speedtest® by Ookla® open data (CC BY-NC-SA 4.0) · WorldPop 2025 (CC BY 4.0) · OpenCelliD (CC BY-SA 4.0) ·
+    © OpenStreetMap contributors (ODbL) · BTK 2025 · geoBoundaries. Non-commercial academic project:
+    SIC 20 AI Capstone, Group 1 (Samsung Innovation Campus).
+  </footer>
+</div>
+</body></html>
