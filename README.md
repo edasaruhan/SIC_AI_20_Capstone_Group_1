@@ -391,6 +391,7 @@ uvicorn app.backend.main:app                           # open http://127.0.0.1:8
 | Document | What it covers |
 |---|---|
 | [Literature, data & technology review (PDF)](docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.pdf) | Part 1: literature review (21 studies, synthesis table) · Part 2: data research with BTK / TÜİK analysis · Part 3: technology comparison and choices |
+| [Exploratory data analysis (notebook)](notebooks/01_eda.ipynb) | Where speed tests are missing, speed distribution, change 2023–2026, relation with population, roads and terrain, comparison with BTK / TÜİK / SEGE – with charts and maps |
 | [Project proposal](docs/deliverables/SIC20_AI_Capstone_Idea_Proposal.docx) | One-page idea proposal |
 | [Proposal presentation](docs/deliverables/SIC20_GapMap_Presentation.pptx) | Slides used to present the idea |
 
@@ -433,7 +434,7 @@ Ookla data is **non-commercial** (CC BY-NC-SA). This project is academic and non
 - [x] Terrain features (Copernicus DEM GLO-90) tested – not adopted
 - [x] Forward validation on 2026 measurements of 2025 blind spots
 - [x] Own sparse tests and earlier years (2023–2024) as features (forward ROC-AUC 0.69 → 0.76)
-- [ ] EDA notebook with charts and maps (`notebooks/01_eda.ipynb`)
+- [x] EDA notebook with charts and maps (`notebooks/01_eda.ipynb`)
 - [x] XGBoost / CatBoost compared (and stacked for the speed regression); IPW, Empirical Bayes, kriging,
       8-quarter panel and P10–P90 intervals tested, not adopted
 - [x] Validation against BTK / TÜİK province figures (81 provinces, Spearman: consistent, not confirmed)
