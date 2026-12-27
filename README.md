@@ -390,7 +390,7 @@ uvicorn app.backend.main:app                           # open http://127.0.0.1:8
 ## Documentation
 | Document | What it covers |
 |---|---|
-| [Literature, data & technology review (PDF)](docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.pdf) | Part 1: literature review (21 studies, synthesis table) · Part 2: data research with BTK / TÜİK analysis · Part 3: technology comparison and choices ([Word version](docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.docx)) |
+| [Literature, data & technology review (PDF)](docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.pdf) | Part 1: literature review (21 studies, synthesis table) · Part 2: data research with BTK / TÜİK analysis · Part 3: technology comparison and choices |
 | [Project proposal](docs/deliverables/SIC20_AI_Capstone_Idea_Proposal.docx) | One-page idea proposal |
 | [Proposal presentation](docs/deliverables/SIC20_GapMap_Presentation.pptx) | Slides used to present the idea |
 
