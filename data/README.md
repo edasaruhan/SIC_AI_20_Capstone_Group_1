@@ -70,4 +70,4 @@ to `raw/dem/`. Used for the terrain facts in the app and the coverage scenario, 
 - BTK quarterly market reports
 - TÜİK household ICT usage survey (Internet use by region)
 
-Links are in `docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.docx` (Part 2, references).
+Links are in `docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.pdf` (Part 2, references).
