@@ -72,21 +72,36 @@ def speed_metrics(y_log: np.ndarray, p_log: np.ndarray, threshold_kbps: float = 
         "slow_precision": tp / pred_slow.sum() if pred_slow.sum() else float("nan"),
     }
 
+def resampler(n: int, groups=None, seed: int = 42):
+    """A function that returns the row numbers of one bootstrap sample per call.
+
+    groups = None: n rows drawn independently. With groups (e.g. `spatial_groups`): whole groups are
+    drawn. Nearby hexes have similar speeds, so independent rows pretend there is more information
+    than there is and make confidence intervals too narrow; spatial blocks keep neighbours together.
+    """
+    rng = np.random.default_rng(seed)
+    if groups is None:
+        return lambda: rng.integers(0, n, n)
+    codes, uniq = pd.factorize(np.asarray(groups))
+    rows = [np.flatnonzero(codes == g) for g in range(len(uniq))]
+    return lambda: np.concatenate([rows[g] for g in rng.integers(0, len(rows), len(rows))])
+
+
 def bootstrap_r2(y_log, preds: dict[str, np.ndarray], n_boot: int = 1000, seed: int = 42,
-                 reference: str | None = None, level: float = 0.95) -> dict[str, dict]:
+                 reference: str | None = None, level: float = 0.95, groups=None) -> dict[str, dict]:
     """Paired bootstrap of R² (log speed) for several predictions of the same rows.
 
     Every replicate resamples the rows once and scores all predictions on that sample, so the
     differences to `reference` are paired. Returns {name: {"r2_ci_low", "r2_ci_high"}} and, when
     `reference` is given, also "r2_gain_vs_ref" / "r2_gain_ci_low" / "r2_gain_ci_high" (name − reference).
+    groups: resample whole spatial blocks instead of rows (`resampler`).
     """
     y = np.asarray(y_log, float)
     preds = {k: np.asarray(v, float) for k, v in preds.items()}
-    rng = np.random.default_rng(seed)
-    n = len(y)
+    draw = resampler(len(y), groups, seed)
     boot = {k: np.empty(n_boot) for k in preds}
     for b in range(n_boot):
-        idx = rng.integers(0, n, n)
+        idx = draw()
         yb = y[idx]
         ss_tot = ((yb - yb.mean()) ** 2).sum()
         for k, p in preds.items():

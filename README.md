@@ -94,7 +94,8 @@ selection; `?bg=physical|satellite|night`, `?view=3d`, `?layers=stations,telecom
 (`-zones` hides the zones) set the map. `?intro=0` skips the introduction (for screenshots).
 Layer, background and filter choices are kept in the browser between visits.
 
-**Keys (optional, in `.env`, never committed).** `ESRI_API_KEY` – sharper satellite imagery;
+**Keys (optional, in `.env`, never committed).** `CARTO_KEY` – free key for the
+CARTO base map (works without one so far); `ESRI_API_KEY` – sharper satellite imagery;
 `GOOGLE_STREETVIEW_KEY` (server only, Street View Static API, used for the free metadata lookup)
 and `GOOGLE_MAPS_EMBED_KEY` (browser, Maps Embed API, restricted to the app's address) – the Street
 View viewer inside the app; `CESIUM_ION_TOKEN` (browser, a Cesium ion token with only `assets:read` for
@@ -116,6 +117,7 @@ without it the reports still open as web pages.
 | `/api/simulate?lat=&lon=&profile=`, `/api/coverage` | Coverage scenario |
 | `/api/streetview?lat=&lon=` | Nearest Street View panorama (needs the Google keys) |
 | `/api/tiles/hexes/…png`, `/api/tiles/nightlights/…png` | Raster tiles for the 3D view (`blank=1`), the zoomed-out filter view and night lights |
+| `/api/basemap.js` | Base map style (with the optional `CARTO_KEY`) |
 | `/api/earth` | 3D view settings (Cesium ion token, imagery) |
 | `/api/places?bbox=&types=` | Place names for the 3D view's labels |
 | `/report/zone/{rank}`, `/report/hex/{h3}`, `/report/province/{name}`, `/report/district/{key}` | Reports; add `.pdf` for the PDF |
@@ -169,19 +171,21 @@ band 39% predicted vs 37% measured, medium 24% vs 20%, low 6% vs 6% (expected ca
 0.110 → 0.010). The map panel shows both: the gap score for ranking and "≈ X% chance below
 10 Mb/s once the hexagon gets enough tests". The ranking itself does not change. The 2026 test set leans towards the west coast;
 61% of it had 1–4 tests in 2025 (vs 7% of all unmeasured hexagons), so it over-represents the
-group where the own-test feature helps most; the own/earlier-test variant was chosen on this
-same set; and Q4 2026 is not published yet – the result will be re-checked with Q4.
+group where the own-test feature helps most. One choice was made on this same set – using the
+own / earlier tests at all – so it is not fully independent; every later change (sparse-prior
+training, calibration, stack) was selected on the 2024 → 2025 backtest and kept only when 2026
+confirmed it. The result will be re-checked when Ookla publishes Q4 2026.
 
-**Speed regression in the same 2026 test (R² of log download speed, 95% bootstrap CI):**
+**Speed regression in the same 2026 test (R² of log download speed, 95% interval over spatial blocks):**
 
 | Predictor | R² | Median absolute error |
 |---|---|---|
-| GapMap regression stack, calibrated (current) | **0.29** [0.27, 0.31] | 16.1 Mb/s |
-| Same stack, uncalibrated | 0.24 | 13.7 Mb/s |
-| LightGBM only, calibrated (before Dec 2026) | 0.28 [0.26, 0.31] | 16.5 Mb/s |
-| Previous model (own / earlier tests, dense earlier tests in training) | 0.18 | 13.5 Mb/s |
-| Training median (47 Mb/s) | −0.08 | 29.8 Mb/s |
-| Earlier-year speed of the hexagon | −0.47 | 22.4 Mb/s |
+| GapMap regression stack, calibrated (current) | **0.291** [0.265, 0.318] | 16.1 Mb/s |
+| Same stack, uncalibrated | 0.241 | 13.7 Mb/s |
+| LightGBM only, calibrated (before Dec 2026) | 0.283 [0.255, 0.310] | 16.5 Mb/s |
+| Previous model (own / earlier tests, dense earlier tests in training) | 0.175 | 13.5 Mb/s |
+| Training median (47 Mb/s) | −0.076 | 29.8 Mb/s |
+| Earlier-year speed of the hexagon | −0.469 | 22.4 Mb/s |
 
 Speeds rise fast (median of well-measured hexagons: 2023 29 Mb/s, 2024 35, 2025 48, 2026 75), and
 blind spots that get measured a year later are faster than the model trained on that year says.
@@ -189,30 +193,77 @@ The calibration (`src/gapmap/forward.py`) learns this shift from history only: t
 trained on 2024 is compared with what its blind spots showed in 2025, and that line is applied to
 the 2025 model. It assumes next year's rise is like last year's. Training also takes the earlier
 speed of a well-measured hexagon from one random earlier quarter, so the model learns how little
-one or two old tests are worth. Variants were chosen on the 2024 → 2025 backtest, not on 2026.
+one or two old tests are worth. These regression changes were chosen on the 2024 → 2025 backtest,
+not on 2026.
 For hexagons with no own or earlier test at all the regression stays weak (R² 0.14). The map
 panel still shows measured speeds only.
 
 The speed regression is a **stack of LightGBM, XGBoost and CatBoost** (weights 0.04 / 0.29 / 0.67,
 learned on spatial out-of-fold predictions; `src/gapmap/methods.py`), adopted after the method
-tests of Dec 2026 (`scripts/backtest_methods.py`: backtest R² +0.017 [0.010, 0.024], 2026 +0.008
-[0.002, 0.014]). Inverse-propensity weighting, Empirical-Bayes rows with 3–4 tests, residual
+tests of Dec 2026 (`scripts/backtest_methods.py`: backtest R² +0.017, 2026 +0.008
+[0.002, 0.013]). Inverse-propensity weighting, Empirical-Bayes rows with 3–4 tests, residual
 kriging and an 8-quarter training panel (two years pooled with recency weights) were tested too
 and did not help on 2026. P10–P90 speed intervals (conformalised quantile regression,
-`scripts/backtest_intervals.py`) reach about 79% of their 80% target on the 2026 blind spots only
+`scripts/backtest_intervals.py`) cover about 79% of the 2026 blind spots (target: 80%) only
 when their margin is learned on earlier blind spots, and they are then about 8× wide (P90 / P10),
 so they are not shown. The "below 10 Mb/s" classifier behind the gap score
 stays LightGBM (TreeSHAP reasons). Labelling unmeasured hexagons by "predicted speed < 10 Mb/s"
 was compared with the gap bands (`scripts/compare_labelling.py`): it finds only 11% of the
 hexagons that turned out slow in 2026, so the bands stay.
 
+**Checks of the 2026 test (January 2027, `scripts/validate_robustness.py`).** Neighbouring hexagons
+are alike, so the 95% intervals resample whole spatial blocks (457 H3 res-4 cells), not single
+hexagons.
+
+*1. Is the model better than simple rules?* Yes. "The neighbours are slow" is the most frequent reason
+in the app, so sorting by the neighbours' speed is the rule to beat. Every speed estimate below is
+calibrated in the same way.
+
+| | ROC-AUC (slow) | PR-AUC (slow) | R² (speed) |
+|---|---|---|---|
+| **GapMap** | **0.776** [0.756, 0.796] | **0.290** [0.249, 0.333] | **0.291** [0.265, 0.318] |
+| Own 1–4 tests, else the neighbours' speed (rule) | 0.695 [0.671, 0.717] | 0.202 [0.176, 0.229] | 0.152 [0.129, 0.173] |
+| LightGBM with the neighbour features only | 0.669 [0.645, 0.693] | 0.195 [0.166, 0.229] | 0.150 [0.126, 0.174] |
+| Neighbours' speed (rule) | 0.656 [0.630, 0.680] | 0.178 [0.154, 0.205] | 0.130 [0.109, 0.150] |
+
+On the same resamples every one of them is below GapMap in all three columns (no interval of the
+difference reaches 0).
+
+*2. What about places where nobody has ever tested?* This is the **main weakness**. 49% of the people in
+blind spots live in hexagons without any fixed test from 2023 Q2 to the end of 2025. There the gap
+score is only a weak guide:
+
+| Blind spots | 2026 test hexagons | Really slow | ROC-AUC, GapMap | ROC-AUC, neighbours' speed |
+|---|---|---|---|---|
+| With own or earlier tests | 4,550 | 8.9% | 0.801 [0.779, 0.823] | 0.664 |
+| **Never tested** | 1,116 | 15.2% | **0.638** [0.591, 0.682] | 0.621 |
+
+Never-tested hexagons are slow more often, and the model ranks them little better than the neighbours'
+speed alone. They are also only 20% of the test hexagons, so the overall 0.776 is probably too
+optimistic for the blind spots as a whole. These are the places where field measurements would help most.
+
+*3. Were the intervals too narrow?* Hardly: R² [0.268, 0.313] with single hexagons becomes
+[0.265, 0.318] with blocks, ROC-AUC [0.758, 0.795] becomes [0.756, 0.796]. (The intervals of the
+rejected data layers further down still resample single hexagons.)
+
+*4. Are the 50 expansion zones better than a simple choice?* They find slower places, not more people:
+
+| 50 zones chosen by | Unmeasured people covered | Hexagons measured in 2026 | Really slow | People in the slow ones |
+|---|---|---|---|---|
+| **GapMap** (gap-weighted people) | 1.29 M | 409 | **70 (17.1%)** | 14,551 |
+| Most unmeasured people (no model) | 1.93 M | 510 | 34 (6.7%) | 10,334 |
+| *All blind spots, for comparison* | | 5,666 | 577 (10.2%) | |
+
+The hexagons measured in 2026 are not a random sample of a zone, so this is a check, not a proof. The
+greedy selection reaches at least 98.3% of the best possible coverage (upper bound from a linear program).
+
 **Own sparse tests and earlier years.** A hexagon with 1–4 tests is "unmeasured", but those few
 tests still say something. The model therefore uses the hexagon's **own** test-weighted speed
 and test count from its 1–4 tests (`own_log_kbps`, `own_tests`; 24,450 unmeasured hexagons,
 5.6 M people) and its own speed in **earlier years**, 2023 Q2 – 2024 Q4 (`prior_log_kbps`,
 `prior_tests`; 37,375 unmeasured hexagons, 7.6 M people). Together they cover 51% of the people in
-unmeasured hexagons; for the other 49% (no test in any year) the gain is small (forward ROC-AUC
-0.65 → 0.68). To avoid a leak, training rows use one quarter with 1–4 tests as the `own` feature
+unmeasured hexagons; for the other 49% (no test in any year) the gain was small (forward ROC-AUC
+0.65 → 0.68 in the first version; the current model has 0.64 there, see check 2 above). To avoid a leak, training rows use one quarter with 1–4 tests as the `own` feature
 and take the label from the **other** quarters (`src/gapmap/signals.py`). Speeds of measured
 neighbour hexagons were also tested and added almost nothing (+0.005 ROC-AUC), so they are not
 used in the first version (`scripts/compare_signals.py`); they were re-tested for the speed
@@ -292,7 +343,7 @@ flowchart LR
 | 4. Features | Distance to nearest cell (any / 4G / per operator), cells within 5 km, population, distance to towns / cities, BTK province rates, roads, special land use, own sparse tests, earlier-year speed and neighbours' speed | `src/gapmap/features.py`, `src/gapmap/signals.py` |
 | 5. Model | LightGBM "below 10 Mb/s" classifier (gap score) + LightGBM / XGBoost / CatBoost speed stack, validated with **spatial block cross-validation** and a forward test | `src/gapmap/model.py`, `src/gapmap/methods.py` |
 | 6. Explain | Interventional TreeSHAP against a sample of unmeasured hexagons → top-3 reasons and what lowers the score, in plain language | `src/gapmap/reasons.py` |
-| 7. Siting | Greedy maximal-coverage algorithm (≥ 63% of optimum guaranteed) | `src/gapmap/siting.py` |
+| 7. Siting | Greedy maximal-coverage algorithm (≥ 63% of optimum guaranteed, ≥ 98% reached for the 50 zones) | `src/gapmap/siting.py` |
 | 8. App | REST API, interactive map, search, PDF reports, Street View, coverage scenario | `app/`, `src/gapmap/webdata.py`, `zone_report.py`, `stats_report.py`, `search.py`, `streetview.py`, `rf.py` |
 
 ## Repository structure
@@ -338,7 +389,7 @@ python scripts/combine_ookla.py --type fixed --year 2023
 # python scripts/regrid_ookla.py --res 7 [--year 2025]
 
 # 3) cell sites (free token from opencellid.org; copy .env.example to .env –
-#    optional keys there: ESRI_API_KEY, GOOGLE_STREETVIEW_KEY, GOOGLE_MAPS_EMBED_KEY, CESIUM_ION_TOKEN)
+#    optional keys there: CARTO_KEY, ESRI_API_KEY, GOOGLE_STREETVIEW_KEY, GOOGLE_MAPS_EMBED_KEY, CESIUM_ION_TOKEN)
 python scripts/download_opencellid.py
 
 # 4) population (put the WorldPop GeoTIFF in data/raw/worldpop/, see data/README.md)
@@ -370,6 +421,7 @@ python scripts/select_sites.py                         # 50 expansion zones -> s
 # 8) validation
 # forward test: download_ookla.py --year 2026 --quarter 1..3, then combine_ookla.py --year 2026
 python scripts/validate_forward.py                     # -> validation_forward_2026*.csv (shown in the map panel)
+python scripts/validate_robustness.py                  # simple rules, never-tested hexagons, block intervals, zones -> robustness_2026.md
 python scripts/report_figures.py                       # ROC / PR curves of the forward test -> docs/img/report/*.png
 python scripts/validate_provinces.py                   # province check vs BTK and TÜİK
 python scripts/validate_districts.py                   # district check: WorldPop vs TÜİK, data / model vs SEGE-2022
@@ -391,6 +443,9 @@ uvicorn app.backend.main:app                           # open http://127.0.0.1:8
 | Document | What it covers |
 |---|---|
 | [Literature, data & technology review (PDF)](docs/deliverables/GapMap_Turkiye_Literature_Data_Technology.pdf) | Part 1: literature review (21 studies, synthesis table) · Part 2: data research with BTK / TÜİK analysis · Part 3: technology comparison and choices |
+| [Concept note & implementation plan (PDF)](GapMap_Concept_Note_and_Implementation_Plan.pdf) | Problem, objectives, SDG link, methodology, technology and timeline |
+| [Data preparation & model exploration (PDF)](GapMap_Data_Preparation_and_Model_Exploration.pdf) | Data cleaning, feature engineering, model choice and first results |
+| [Model refinement & test submission (PDF)](GapMap_Model_Refinement_and_Test_Submission.pdf) | Refinement steps, 2026 test, metrics, deployment and code |
 | [Exploratory data analysis (notebook)](notebooks/01_eda.ipynb) | Where speed tests are missing, speed distribution, change 2023–2026, relation with population, roads and terrain, comparison with BTK / TÜİK / SEGE – with charts and maps |
 | [Project proposal](docs/deliverables/SIC20_AI_Capstone_Idea_Proposal.docx) | One-page idea proposal |
 | [Proposal presentation](docs/deliverables/SIC20_GapMap_Presentation.pptx) | Slides used to present the idea |
@@ -433,6 +488,8 @@ Ookla data is **non-commercial** (CC BY-NC-SA). This project is academic and non
 - [x] OSM road and special land-use features (tested by spatial-CV ablation)
 - [x] Terrain features (Copernicus DEM GLO-90) tested – not adopted
 - [x] Forward validation on 2026 measurements of 2025 blind spots
+- [x] Checks of the 2026 test: simple rules, never-tested hexagons, spatial-block intervals, zones against a
+      simple choice (`scripts/validate_robustness.py`)
 - [x] Own sparse tests and earlier years (2023–2024) as features (forward ROC-AUC 0.69 → 0.76)
 - [x] EDA notebook with charts and maps (`notebooks/01_eda.ipynb`)
 - [x] XGBoost / CatBoost compared (and stacked for the speed regression); IPW, Empirical Bayes, kriging,

@@ -18,7 +18,7 @@ import pandas as pd
 
 from gapmap.config import load_config, resolution_args
 from gapmap.landuse import residential_factor
-from gapmap.siting import greedy_max_coverage
+from gapmap.siting import greedy_max_coverage, hex_demand
 
 
 def main() -> None:
@@ -30,8 +30,6 @@ def main() -> None:
     feats = pd.read_parquet(proc / f"features_r{res}.parquet", columns=["h3", "province"])
     p = p.merge(feats, on="h3", how="left")
 
-    risk = np.select([p.status == "underserved", p.status == "served", p.status == "unmeasured"],
-                     [1.0, 0.0, p.p_underserved], 0.0)
     lu_path = cfg["paths"]["interim"] / f"landuse_r{res}.parquet"
     landuse = None
     if cfg["siting"].get("discount_special_landuse", True):
@@ -40,12 +38,13 @@ def main() -> None:
         else:
             print(f"WARNING: {lu_path.name} missing – no land-use correction (run scripts/build_landuse.py)")
     factor = residential_factor(p["h3"], landuse)
-    p["demand"] = p["population"] * risk * factor
+    p["demand"] = hex_demand(p, factor)
     p["special"] = (factor <= 0.5).astype(int)           # at least half special land use
-    removed = (p["population"] * risk * (1 - factor)).sum()
+    total = np.nansum(hex_demand(p))
+    removed = total - p["demand"].sum()
     if landuse is not None:
         print(f"Land-use correction removed {removed:,.0f} risk-weighted people "
-              f"({100 * removed / (p['population'] * risk).sum():.1f}%)")
+              f"({100 * removed / total:.1f}%)")
     p["parent"] = [h3.cell_to_parent(c, sres) for c in p["h3"]]
     cell = p.groupby("parent").agg(demand=("demand", "sum"), population=("population", "sum"),
                                    province=("province", lambda s: s.mode().iat[0] if s.notna().any() else None),

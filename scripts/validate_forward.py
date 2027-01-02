@@ -23,7 +23,7 @@ from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_s
 
 from gapmap.classify import expected_calibration_error
 from gapmap.config import load_config, resolution_args
-from gapmap.model import bootstrap_r2, speed_metrics, training_label
+from gapmap.model import bootstrap_r2, spatial_groups, speed_metrics, training_label
 
 MODEL, MODEL_RAW = "model (regression, calibrated)", "model (regression, raw)"
 BASE_MEDIAN, BASE_PRIOR = "baseline: training median", "baseline: prior-year speed"
@@ -34,11 +34,11 @@ def evaluate(y: np.ndarray, score: np.ndarray) -> dict:
 
 
 def regression_report(test: pd.DataFrame, train_median_log: float, thr: float,
-                      n_boot: int = 1000, seed: int = 42) -> pd.DataFrame:
+                      n_boot: int = 1000, seed: int = 42, groups=None) -> pd.DataFrame:
     """Forward metrics of the speed regression on `test` (needs kbps_later, pred_download_kbps,
     prior_log_kbps, own_tests, prior_tests), for all hexes and split by whether the hex had
-    own (training year, < min_tests) or prior-year tests. R² CIs: paired bootstrap; the gain
-    columns are each predictor minus the prior-year baseline (paired)."""
+    own (training year, < min_tests) or prior-year tests. R² CIs: paired bootstrap (over whole spatial
+    blocks with `groups`); the gain columns are each predictor minus the prior-year baseline (paired)."""
     y = np.log1p(test["kbps_later"].to_numpy(float))
     preds = {
         MODEL: np.log1p(test["pred_download_kbps"].to_numpy(float)),
@@ -54,7 +54,8 @@ def regression_report(test: pd.DataFrame, train_median_log: float, thr: float,
         if mask.sum() < 2:
             continue
         sub = {k: v[mask] for k, v in preds.items()}
-        ci = bootstrap_r2(y[mask], sub, n_boot=n_boot, seed=seed, reference=BASE_PRIOR)
+        ci = bootstrap_r2(y[mask], sub, n_boot=n_boot, seed=seed, reference=BASE_PRIOR,
+                          groups=None if groups is None else np.asarray(groups)[mask])
         for name, p in sub.items():
             m = speed_metrics(y[mask], p, thr)
             rows.append({"subset": subset, "predictor": name, "n": m["n"],
@@ -141,9 +142,10 @@ def main() -> None:
     kind, mc = cfg["model"]["target"], cfg["model"]
     train = feats[feats[f"{kind}_tests"] >= mc["min_tests_train"]]
     train_median_log = float(np.log1p(training_label(train, kind)[0]).median())
-    reg = regression_report(test, train_median_log, thr, n_boot=1000, seed=mc["random_state"])
+    reg = regression_report(test, train_median_log, thr, n_boot=1000, seed=mc["random_state"],
+                            groups=spatial_groups(test["h3"], cfg["grid"]["cv_block_resolution"]))
     print(f"\nSpeed regression, log1p(kbps) in {a.year} (training median {np.expm1(train_median_log) / 1000:.1f} Mb/s; "
-          "R² 95% CI = paired bootstrap, 1,000 resamples; gain = minus prior-year baseline):")
+          "R² 95% CI = paired bootstrap over spatial blocks, 1,000 resamples; gain = minus prior-year baseline):")
     pd.set_option("display.max_columns", 20)
     print(reg.round(3).to_string(index=False))
     reg.to_csv(proc / f"validation_forward_{a.year}_regression{sfx}.csv", index=False)
