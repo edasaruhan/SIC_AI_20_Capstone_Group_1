@@ -9,6 +9,7 @@ Endpoints
   GET /api/hex/{h3}                       click panel: status, speeds, risk, reasons, zone
   GET /api/summary                        country totals, provinces, zone list
   GET /api/imagery                        satellite background source (Esri with ESRI_API_KEY, else EOX)
+  GET /api/basemap.js                     base map style URL (CARTO, with CARTO_KEY if set) for the page
   GET /api/streetview?lat=&lon=          nearest Google Street View panorama (+ embed URL) for the point
   GET /api/sites                          expansion zones as GeoJSON outlines
   GET /api/points?layer=cells|services|telecom|lte|gsm|umts|nr   map points (optional bbox)
@@ -26,6 +27,7 @@ Endpoints
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -207,6 +209,15 @@ def imagery_source():
     The browser loads the tiles itself – Esri's terms allow no proxy or server-side cache."""
     from gapmap.imagery import satellite
     return satellite()
+
+
+@app.get("/api/basemap.js")
+def basemap_js():
+    """Base map style for the page. A small script instead of JSON: the map is created with the style,
+    so the page needs the URL before its own script runs."""
+    from gapmap.imagery import basemap_style
+    return Response(f"window.GAPMAP_STYLE = {json.dumps(basemap_style())};\n", media_type="text/javascript",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/streetview")

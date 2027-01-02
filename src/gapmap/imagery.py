@@ -1,4 +1,4 @@
-"""Satellite background for the web map.
+"""Backgrounds of the web map: satellite imagery and the CARTO base map.
 
 Esri World Imagery (sub-metre in Turkish cities and most villages, zoom 18 everywhere checked) when
 an ArcGIS Location Platform API key is set as ESRI_API_KEY (environment or .env), else the keyless
@@ -11,11 +11,17 @@ the map must credit Esri and its data sources. Free tier: 2 M basemap tiles a mo
 sent to the browser (that is how Esri client keys work) – restrict it to the app's referrer URLs
 in the ArcGIS dashboard. The tile URL and the data credit come from Esri's own "arcgis/imagery"
 basemap style (Basemap Styles service v2, read 2 Dec 2026).
+
+CARTO Positron (streets and place names): since 25 Sep 2026 CARTO's raster tiles need an API key; its
+vector styles, which this map uses, still load without one, but CARTO may extend the rule to them
+(docs.carto.com/faqs/carto-basemaps, read 2 Jan 2027). With CARTO_KEY set the style is requested with
+the key. Keys are free for non-commercial use and can be restricted to the app's address.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 from gapmap.config import REPO_ROOT
 
@@ -27,6 +33,9 @@ EOX_TILES = ("https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default
              "{z}/{y}/{x}.jpg")
 EOX_CREDIT = ("<a href=\"https://cloudless.eox.at\" target=\"_blank\" rel=\"noopener\">EOxCloudless</a> by EOX IT "
               "Services GmbH (Contains modified Copernicus Sentinel data 2025), CC BY-NC-SA 4.0")
+
+
+CARTO_STYLE = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
 
 
 def env_value(name: str, env_file: Path | None = None) -> str | None:
@@ -42,6 +51,12 @@ def env_value(name: str, env_file: Path | None = None) -> str | None:
         if sep and k.strip() == name and v.strip():
             return v.strip().strip('"').strip("'")
     return None
+
+
+def basemap_style(env_file: Path | None = None) -> str:
+    """URL of the base map style, with the CARTO key when CARTO_KEY is set."""
+    key = env_value("CARTO_KEY", env_file)
+    return f"{CARTO_STYLE}?key={quote(key, safe='')}" if key else CARTO_STYLE
 
 
 def satellite(env_file: Path | None = None) -> dict:

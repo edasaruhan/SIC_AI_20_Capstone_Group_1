@@ -21,6 +21,7 @@ from gapmap.backtest import calibration_from, fit_lgbm_params, make_split, metri
 from gapmap.config import load_config, resolution_args
 from gapmap.forward import apply_calibration
 from gapmap import layer_features as lf
+from gapmap.model import spatial_groups
 from gapmap.signals import NeighbourIndex, neighbour_means
 
 def nb_fingerprint(t: pd.DataFrame, inter, res: int, year: int, cfg: dict) -> pd.DataFrame:
@@ -198,10 +199,11 @@ def main() -> None:
             key = "reg_cal" if split == "forward" else "reg_raw"
             for metric, yy, k, fn in [("r2", y, key, r2_score), ("roc_auc", slow, "p_slow", roc_auc_score)]:
                 ci = paired_bootstrap(yy, {n: p[k] for n, p in preds[split].items()}, fn, "current", a.n_boot,
-                                      cfg["model"]["random_state"])
+                                      cfg["model"]["random_state"],
+                                      groups=spatial_groups(s.test["h3"], cfg["grid"]["cv_block_resolution"]))
                 cis.append(ci.assign(split=split, metric=f"{metric} ({k})" if metric == "r2" else metric))
         ci = pd.concat(cis).rename_axis("variant").reset_index()
-        print("\nDifference vs current (paired bootstrap, 95% CI):")
+        print("\nDifference vs current (paired bootstrap over spatial blocks, 95% CI):")
         print(ci.round(3).to_string(index=False))
         ci.to_csv(proc / f"backtest_features_ci{sfx}.csv", index=False)
 

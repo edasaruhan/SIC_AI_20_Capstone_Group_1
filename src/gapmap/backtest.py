@@ -21,7 +21,7 @@ from sklearn.metrics import average_precision_score, r2_score, roc_auc_score
 
 from .classify import fit_classifier
 from .forward import add_year_signals, apply_calibration, fit_calibration, national_level, with_year
-from .model import fit, training_label
+from .model import fit, resampler, training_label
 
 # extra per-year columns for candidate features: f(table, inter, res, year, cfg) -> table
 Builder = Callable[[pd.DataFrame, Path, int, int, dict], pd.DataFrame]
@@ -93,15 +93,15 @@ def calibration_from(split: Split, pred: dict) -> dict:
 
 
 def paired_bootstrap(y, preds: dict[str, np.ndarray], metric, reference: str, n_boot: int = 1000,
-                     seed: int = 42, level: float = 0.95) -> pd.DataFrame:
-    """95% CI of metric(name) − metric(reference) over the same row resamples (rows = test hexes).
+                     seed: int = 42, level: float = 0.95, groups=None) -> pd.DataFrame:
+    """95% CI of metric(name) − metric(reference) over the same resamples of the test hexes (rows, or
+    whole spatial blocks with `groups`, see model.resampler).
     metric(y, p) -> float, e.g. sklearn's r2_score or roc_auc_score."""
     y = np.asarray(y)
-    rng = np.random.default_rng(seed)
-    n = len(y)
+    draw = resampler(len(y), groups, seed)
     diffs = {k: [] for k in preds if k != reference}
     for _ in range(n_boot):
-        idx = rng.integers(0, n, n)
+        idx = draw()
         yb = y[idx]
         if len(np.unique(yb)) < 2:
             continue

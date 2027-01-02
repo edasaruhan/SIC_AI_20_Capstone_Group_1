@@ -9,6 +9,7 @@
   <!-- deck.gl's bundle does not include h3-js; H3HexagonLayer needs the global `h3` loaded first -->
   <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
   <script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
+  <script src="/api/basemap.js"></script>   <!-- window.GAPMAP_STYLE: CARTO style URL, with CARTO_KEY from .env if set -->
   <style>
     /* Colours: validated with the dataviz palette validator against the basemap land (#fafaf8).
        Gap bands = one violet ordinal ramp (model estimate); measured underserved = status red
@@ -1298,11 +1299,21 @@ qEl.addEventListener("blur", () => setTimeout(() => { resEl.hidden = true; }, 10
 qEl.addEventListener("focus", () => { if (qEl.value.trim().length >= 2 && hits.length) renderHits(qEl.value.trim()); });
 
 // ---------- map -----------------------------------------------------------------------------
+// First view: all of Türkiye in the part of the map that the panel leaves free (a fixed centre put
+// İzmir and, on small laptops, İstanbul under the panel). maxZoom < 6 keeps the res-5 summary cells
+// on very wide screens. A #zoom/lat/lon in the URL wins over `bounds`.
+const TURKIYE = [[25.6, 35.8], [44.9, 42.2]];
+function firstViewPadding() {
+  const phone = matchMedia("(max-width: 720px)").matches;      // there the panel sits below the map
+  const side = document.getElementById("side").getBoundingClientRect();
+  return { top: 60, bottom: phone ? 20 : 30, right: 20, left: phone ? 20 : Math.round(side.right) + 20 };
+}
 const map = new maplibregl.Map({
   container: "map",
-  style: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+  style: window.GAPMAP_STYLE || "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
   // maxZoom 18: Esri imagery shows single houses and trees there (zoom 19 has no tiles in villages)
-  center: [35.2, 39.0], zoom: 5.3, minZoom: 4, maxZoom: 18, hash: true,   // URL #zoom/lat/lon = shareable view
+  bounds: TURKIYE, fitBoundsOptions: { padding: firstViewPadding(), maxZoom: 5.9 },
+  minZoom: 4, maxZoom: 18, hash: true,   // URL #zoom/lat/lon = shareable view
   attributionControl: { customAttribution: "Speedtest® by Ookla® open data · WorldPop · OpenCelliD · © CARTO" },
 });
 const tipEl = document.getElementById("tip");
